@@ -1,12 +1,10 @@
 branch-defaults:
   master:
-    environment: DatingApiPrd-env2-env
+    environment: DatingApiPrd-env3
 deploy:
-  docker:
-    - image: circleci/ruby:2.4.3
   artifact: artifact.zip
 environment-defaults:
-  DatingApiPrd-env2-env:
+  DatingApiPrd-env3:
     branch: null
     repository: null
 global:
