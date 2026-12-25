@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import com.joe.dating.security.InvalidLoginException;
 import com.joe.dating.security.RateLimitExceededException;
 
 import javax.servlet.http.HttpServletRequest;
@@ -27,6 +28,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler({RateLimitExceededException.class})
     ResponseEntity rateLimitExceeded(WebRequest request, Exception e) {
         return handleExceptionInternal(e, "Too Many Requests", new HttpHeaders(), HttpStatus.TOO_MANY_REQUESTS, request);
+    }
+
+    @ExceptionHandler({InvalidLoginException.class})
+    ResponseEntity invalidLogin(WebRequest request, Exception e) {
+        return handleExceptionInternal(e, "Invalid login", new HttpHeaders(), HttpStatus.UNAUTHORIZED, request);
     }
 
     @ExceptionHandler({NiceTryException.class})

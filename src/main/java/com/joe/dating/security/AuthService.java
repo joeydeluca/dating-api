@@ -28,7 +28,7 @@ public class AuthService {
         User user = userRepository.findByEmail(email).stream().findFirst().orElse(null);
         if(user == null || !passwordService.matches(rawPassword, user.getPassword())) {
             logger.info("Login failure. email={}", email);
-            throw new IllegalArgumentException("Invalid login");
+            throw new InvalidLoginException("Invalid login");
         }
         if(passwordService.needsUpgrade(user.getPassword())) {
             // Legacy MD5 hash: transparently upgrade to bcrypt on login.
@@ -38,7 +38,7 @@ public class AuthService {
         }
         if(user.isDeleted()) {
             logger.info("Attempted login to deleted account. email={}", email);
-            throw new IllegalArgumentException("Account deleted");
+            throw new InvalidLoginException("Account deleted");
         }
 
         return createAuthContext(

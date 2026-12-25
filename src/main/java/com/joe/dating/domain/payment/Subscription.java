@@ -28,6 +28,9 @@ public class Subscription extends DatingEntity {
     @Column(name = "processor_subscription_id")
     private String processorSubscriptionId;
 
+    // Client only uses startDate/endDate/processorSubscriptionId. Serializing
+    // transactions recursed transaction->subscription->transactions... (~1.2MB).
+    @JsonIgnore
     @OneToMany(mappedBy = "subscription", cascade = CascadeType.ALL)
     private List<Transaction> transactions;
 

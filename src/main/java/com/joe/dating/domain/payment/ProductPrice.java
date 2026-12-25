@@ -10,20 +10,20 @@ import javax.persistence.Transient;
 
 @Entity(name = "product_prices")
 public class ProductPrice extends DatingEntity {
-    @Column(name = "durration_text", updatable = false, unique = true)
+    @Column(name = "durration_text", updatable = false)
     private String durationText;
-    @Column(name = "price", updatable = false, unique = true)
+    @Column(name = "price", updatable = false)
     private Double price;
-    @Column(name = "currency", updatable = false, unique = true)
+    @Column(name = "currency", updatable = false)
     private String currency;
     @JsonIgnore
-    @Column(name = "durration_days", updatable = false, unique = true)
+    @Column(name = "durration_days", updatable = false)
     private int durationDays;
-    @Column(name = "position_weight", updatable = false, unique = true)
+    @Column(name = "position_weight", updatable = false)
     private int positionWeight;
-    @Column(name = "is_featured", updatable = false, unique = true)
+    @Column(name = "is_featured", updatable = false)
     private String isFeatured;
-    @Column(name = "is_enabled", updatable = false, unique = true)
+    @Column(name = "is_enabled", updatable = false)
     private String isEnabled;
 
     @Transient
