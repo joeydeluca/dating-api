@@ -4,7 +4,11 @@ import com.joe.dating.domain.user.models.CompletionStatus;
 import com.joe.dating.domain.user.models.Profile;
 import org.springframework.data.jpa.domain.Specification;
 
+import com.joe.dating.domain.block.Block;
+
 import javax.persistence.criteria.Join;
+import javax.persistence.criteria.Root;
+import javax.persistence.criteria.Subquery;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -64,6 +68,29 @@ public class UserSpecification {
 
     public static Specification<User> genderSeeking(String genderSeeking) {
         return (root, query, cb) -> cb.equal(root.get("genderSeeking"), genderSeeking);
+    }
+
+    /**
+     * Mutual invisibility: exclude users the searcher blocked and users
+     * who blocked the searcher.
+     */
+    public static Specification<User> notBlockedEitherDirection(Long searcherId) {
+        return (root, query, cb) -> {
+            Subquery<Long> blockedBySearcher = query.subquery(Long.class);
+            Root<Block> b1 = blockedBySearcher.from(Block.class);
+            blockedBySearcher.select(b1.get("blocked").get("id"))
+                    .where(cb.equal(b1.get("blocker").get("id"), searcherId));
+
+            Subquery<Long> blockedSearcher = query.subquery(Long.class);
+            Root<Block> b2 = blockedSearcher.from(Block.class);
+            blockedSearcher.select(b2.get("blocker").get("id"))
+                    .where(cb.equal(b2.get("blocked").get("id"), searcherId));
+
+            return cb.and(
+                    cb.not(root.get("id").in(blockedBySearcher)),
+                    cb.not(root.get("id").in(blockedSearcher))
+            );
+        };
     }
 
     private static Date getDate(LocalDateTime localDate) {

@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import com.joe.dating.domain.validaiton.ValidationException;
 import com.joe.dating.security.InvalidLoginException;
 import com.joe.dating.security.RateLimitExceededException;
 
@@ -38,6 +39,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler({NiceTryException.class})
     ResponseEntity niceTry(WebRequest request, Exception e) {
         return handleExceptionInternal(e, "Forbidden", new HttpHeaders(), HttpStatus.FORBIDDEN, request);
+    }
+
+    @ExceptionHandler({ValidationException.class})
+    ResponseEntity validation(WebRequest request, ValidationException e) {
+        return handleExceptionInternal(e, e.getMessage(), new HttpHeaders(), HttpStatus.BAD_REQUEST, request);
     }
 
     @ExceptionHandler({NotFoundException.class})

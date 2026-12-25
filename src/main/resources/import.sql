@@ -106,6 +106,9 @@ CREATE TABLE IF NOT EXISTS `users` (
   KEY `IS_DELETED` (`is_deleted`)
 );
 alter table users add column has_profile_photo varchar(1) default 'N';
+-- Phase 1: prod gets this from docs/phase-1-migration.sql (ddl-auto=none);
+-- this line only keeps the H2/dev schema created from import.sql in sync.
+alter table users add column email_verified varchar(1) default 'N';
 
 DROP TABLE IF EXISTS `photos`;
 CREATE TABLE IF NOT EXISTS `photos` (

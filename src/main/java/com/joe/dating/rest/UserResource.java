@@ -151,7 +151,7 @@ public class UserResource {
     ) {
         AuthContext context = this.authService.verifyToken(authToken);
 
-        return ResponseEntity.ok(userService.searchProfiles(context.getGender(), context.getGenderSeeking(), pageable.getPageNumber(), pageable.getPageSize(), ageFrom, ageTo, countryId, regionId, cityId));
+        return ResponseEntity.ok(userService.searchProfiles(context.getUserId(), context.getGender(), context.getGenderSeeking(), pageable.getPageNumber(), pageable.getPageSize(), ageFrom, ageTo, countryId, regionId, cityId));
     }
 
     @GetMapping("/payment-status")

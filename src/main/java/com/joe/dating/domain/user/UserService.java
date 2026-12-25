@@ -17,6 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -24,6 +25,8 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.domain.Specifications;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDate;
+import java.time.Period;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -82,6 +85,11 @@ public class UserService {
         }
 
         User user = new User();
+        // Only true when the deliverability check above actually ran and
+        // passed. When email.validation.enable=false this stays false, so
+        // the "Verified email & photo" badge is never shown on an
+        // unchecked address.
+        user.setEmailVerified(enableEmailVerification);
         user.setEmail(email);
         user.setUsername(username);
         user.setPassword(passwordService.encode(password));
@@ -102,10 +110,38 @@ public class UserService {
                 );
     }
 
-    @CacheEvict(cacheNames = USER_BY_ID_CACHE, key = "#userId")
+    /**
+     * Completes onboarding. A basics-only payload is enough to become
+     * COMPLETE (and therefore searchable): birthDate (18+), country /
+     * region / city, and terms acceptance when the client sends it.
+     * Optional profile fields (ethnicity, bodyType, smoke,
+     * childrenStatus, aboutMe, ...) may be null or absent. The existing
+     * full payload keeps working unchanged. Captcha is checked by the
+     * resource layer, as before.
+     */
+    @Caching(evict = {
+            @CacheEvict(cacheNames = USER_BY_ID_CACHE, key = "#userId"),
+            // A newly COMPLETE profile must show up in search immediately,
+            // not after the 2-day search-cache expiry.
+            @CacheEvict(cacheNames = PROFILE_SEARCH_CACHE, allEntries = true)
+    })
     public User completeUserJoin(Long userId, User joinUser) {
+        if (joinUser == null) {
+            throw new ValidationException("user", "Join details are required");
+        }
+        validateBirthDate(joinUser.getBirthDate());
+        // Old clients do not send agreeToTerms (terms were form-only);
+        // when it is sent it must be true.
+        if (joinUser.getAgreeToTerms() != null && !joinUser.getAgreeToTerms()) {
+            throw new ValidationException("agreeToTerms", "You must agree to the terms");
+        }
+        Profile profile = joinUser.getProfile();
+        validateBasicsLocation(profile);
+        validateProfileTextLengths(profile);
+
         User existingUser = findOne(userId);
-        existingUser.setProfile(joinUser.getProfile());
+        preservePhotoState(existingUser.getProfile(), profile);
+        existingUser.setProfile(profile);
         existingUser.setBirthDate(joinUser.getBirthDate());
         existingUser.setCompletionStatus(CompletionStatus.COMPLETE);
         return userRepository.save(existingUser);
@@ -113,9 +149,80 @@ public class UserService {
 
     @CacheEvict(cacheNames = USER_BY_ID_CACHE, key = "#userId")
     public User updateProfile(Long userId, Profile profile) {
+        validateProfileTextLengths(profile);
         User existingUser = findOne(userId);
+        preservePhotoState(existingUser.getProfile(), profile);
         existingUser.setProfile(profile);
         return userRepository.save(existingUser);
+    }
+
+    /** 18+ enforced server-side; future and implausible dates rejected. */
+    static void validateBirthDate(LocalDate birthDate) {
+        if (birthDate == null) {
+            throw new ValidationException("birthDate", "Date of birth is required");
+        }
+        LocalDate today = LocalDate.now();
+        if (birthDate.isAfter(today)) {
+            throw new ValidationException("birthDate", "Date of birth cannot be in the future");
+        }
+        int age = Period.between(birthDate, today).getYears();
+        if (age < 18) {
+            throw new ValidationException("birthDate", "You must be 18 or older to join");
+        }
+        if (age > 120) {
+            throw new ValidationException("birthDate", "Date of birth is not valid");
+        }
+    }
+
+    private static void validateBasicsLocation(Profile profile) {
+        if (profile == null
+                || profile.getCountry() == null || isBlank(profile.getCountry().getCountryId())
+                || profile.getRegion() == null || isBlank(profile.getRegion().getRegionId())
+                || profile.getCity() == null || isBlank(profile.getCity().getCityId())) {
+            throw new ValidationException("profile", "Country, region and city are required");
+        }
+    }
+
+    /**
+     * aboutMe / partnerDescription / perfectDate are varchar(4000).
+     * Personality-prompt answers are stored as structured text inside
+     * aboutMe, so they share this limit; reject over-length text with a
+     * clear 400 instead of a database truncation error.
+     */
+    static void validateProfileTextLengths(Profile profile) {
+        if (profile == null) {
+            return;
+        }
+        checkLength("aboutMe", profile.getAboutMe());
+        checkLength("partnerDescription", profile.getPartnerDescription());
+        checkLength("perfectDate", profile.getPerfectDate());
+    }
+
+    private static void checkLength(String field, String value) {
+        if (value != null && value.length() > 4000) {
+            throw new ValidationException(field, field + " must be at most 4000 characters");
+        }
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    /**
+     * Replacing the embedded profile must not wipe photo state the
+     * client did not send (e.g. re-running join-completion after a
+     * photo upload, or a basics-only payload with no photo fields).
+     */
+    private static void preservePhotoState(Profile existing, Profile incoming) {
+        if (existing == null || incoming == null) {
+            return;
+        }
+        if (existing.getHasProfilePhoto()) {
+            incoming.setHasProfilePhoto(true);
+        }
+        if (incoming.getPhotos() == null) {
+            incoming.setPhotos(existing.getPhotos());
+        }
     }
 
     @CacheEvict(cacheNames = USER_BY_ID_CACHE, key = "#userId")
@@ -134,9 +241,13 @@ public class UserService {
     }
 
     @Cacheable(PROFILE_SEARCH_CACHE)
-    public Page<RecipientProfile> searchProfiles(Gender gender, Gender genderSeeking, int pageNumber, int pageSize, int ageFrom, int ageTo, String countryId, String regionId, String cityId) {
+    public Page<RecipientProfile> searchProfiles(Long searcherId, Gender gender, Gender genderSeeking, int pageNumber, int pageSize, int ageFrom, int ageTo, String countryId, String regionId, String cityId) {
         List<Specification<User>> specifications = new ArrayList<>();
         specifications.add(UserSpecification.hasCommonFields());
+        if (searcherId != null) {
+            // Mutual invisibility for blocks, in both directions.
+            specifications.add(UserSpecification.notBlockedEitherDirection(searcherId));
+        }
         specifications.add(UserSpecification.ageFrom(ageFrom));
         specifications.add(UserSpecification.ageTo(ageTo));
         specifications.add(UserSpecification.gender(genderSeeking.name()));

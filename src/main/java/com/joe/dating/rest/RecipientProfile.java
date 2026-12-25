@@ -14,6 +14,15 @@ public class RecipientProfile {
     private int age;
     private String profilePhotoUrl;
     private Gender genderSeeking;
+    /**
+     * Badge data: the client may show "Verified email & photo" only when
+     * BOTH are true. emailVerified means the address passed the
+     * deliverability check at registration (not ID verification, not
+     * inbox-ownership proof). hasProfilePhoto mirrors profile.hasProfilePhoto
+     * at the top level for convenience.
+     */
+    private boolean emailVerified;
+    private boolean hasProfilePhoto;
 
     public RecipientProfile() {
         // no arg
@@ -32,7 +41,11 @@ public class RecipientProfile {
             setAge(Period.between(birthDate, today).getYears());
         }
 
-        setProfilePhotoUrl(user.getProfile().getProfilePhotoUrl());
+        setEmailVerified(user.isEmailVerified());
+        if (user.getProfile() != null) {
+            setHasProfilePhoto(user.getProfile().getHasProfilePhoto());
+            setProfilePhotoUrl(user.getProfile().getProfilePhotoUrl());
+        }
     }
 
     public Long getUserId() {
@@ -73,6 +86,22 @@ public class RecipientProfile {
 
     public void setProfilePhotoUrl(String profilePhotoUrl) {
         this.profilePhotoUrl = profilePhotoUrl;
+    }
+
+    public boolean isEmailVerified() {
+        return emailVerified;
+    }
+
+    public void setEmailVerified(boolean emailVerified) {
+        this.emailVerified = emailVerified;
+    }
+
+    public boolean isHasProfilePhoto() {
+        return hasProfilePhoto;
+    }
+
+    public void setHasProfilePhoto(boolean hasProfilePhoto) {
+        this.hasProfilePhoto = hasProfilePhoto;
     }
 
     public Gender getGenderSeeking() {

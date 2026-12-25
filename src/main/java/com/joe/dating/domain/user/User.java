@@ -61,6 +61,20 @@ public class User extends DatingEntity {
     @Column(name = "completion_status")
     private int completionStatus;
 
+    /**
+     * 'Y' only when the address passed the deliverability check at
+     * registration (email.validation.enable). It is NOT proof of inbox
+     * ownership and must never be set from a request body: registration
+     * and join-completion ignore any client-supplied value. Column is
+     * added by docs/phase-1-migration.sql (prod ddl-auto=none).
+     */
+    @Column(name = "email_verified")
+    private String emailVerified;
+
+    /** Terms acceptance from the join-completion payload; not persisted. */
+    @Transient
+    private Boolean agreeToTerms;
+
     @Embedded
     private Profile profile;
 
@@ -186,6 +200,24 @@ public class User extends DatingEntity {
 
     public void setCompletionStatus(CompletionStatus completionStatus) {
         this.completionStatus = completionStatus.getId();
+    }
+
+    public boolean isEmailVerified() {
+        return Util.getBooleanFromDb(emailVerified);
+    }
+
+    public void setEmailVerified(boolean emailVerified) {
+        this.emailVerified = Util.getBooleanForDb(emailVerified);
+    }
+
+    @JsonIgnore
+    public Boolean getAgreeToTerms() {
+        return agreeToTerms;
+    }
+
+    @JsonProperty("agreeToTerms")
+    public void setAgreeToTerms(Boolean agreeToTerms) {
+        this.agreeToTerms = agreeToTerms;
     }
 
     public Profile getProfile() {
