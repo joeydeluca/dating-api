@@ -25,21 +25,22 @@ jobs:
             - ~/.gradle
           key: v1-dependencies-{{ checksum "build.gradle" }}
 
+      # Tests gate deployment: they run BEFORE any deploy step.
       - run:
-          name: Installing deployment dependencies
-          working_directory: /
-          command: |
-            sudo apt-get -y -qq update
-            sudo apt-get install python3-pip python3-dev build-essential
-            sudo pip3 install awsebcli
+          name: Running tests
+          command: ./gradlew test
 
       - run:
-          name: Deploying
+          name: Deploying (master only)
           command: |
-            ./gradlew clean build || exit 1
+            if [ "$CIRCLE_BRANCH" != "master" ]; then
+              echo "Branch $CIRCLE_BRANCH is not master; skipping deploy."
+              exit 0
+            fi
+            sudo apt-get -y -qq update
+            sudo apt-get install -y python3-pip python3-dev build-essential
+            sudo pip3 install awsebcli
+            ./gradlew clean build -x test || exit 1
             zip -r artifact.zip -j build/libs/dating-api-1.0.0.jar
             zip -r artifact.zip .ebextensions Procfile
             eb deploy --staged
-
-      # run tests!
-      - run: ./gradlew test

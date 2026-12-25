@@ -73,7 +73,7 @@ public class PayPalServiceIT {
         Map<String, String> params = new HashMap<>();
         for(String keyvalue : rawIpn.split("&")) {
             String[] tuple = keyvalue.split("=");
-            params.put(tuple[0], tuple[1]);
+            try { params.put(tuple[0], java.net.URLDecoder.decode(tuple[1], "UTF-8")); } catch (Exception e) { params.put(tuple[0], tuple[1]); }
         }
         return params;
     }

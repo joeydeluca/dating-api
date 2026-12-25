@@ -1,5 +1,6 @@
 package com.joe.dating.domain.payment;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.joe.dating.domain.DatingEntity;
 import com.joe.dating.domain.user.User;
 
@@ -8,6 +9,7 @@ import java.util.Date;
 
 @Entity(name = "transactions")
 public class Transaction extends DatingEntity {
+    @JsonIgnore
     @OneToOne()
     @JoinColumn(name = "user_id", updatable = false)
     private User user;
@@ -28,6 +30,7 @@ public class Transaction extends DatingEntity {
     @Column(name = "currency")
     private String currency;
 
+    @JsonIgnore
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "subscription_id")
     private Subscription subscription;

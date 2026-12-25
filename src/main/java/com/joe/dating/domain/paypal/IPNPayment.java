@@ -18,6 +18,9 @@ public class IPNPayment {
     public final static String PAYPAL_CURRENCY = "currency";
     public final static String PAYPAL_MC_CURRENCY = "mc_currency";
     public final static String PAYPAL_TXN_ID = "txn_id";
+    public final static String PAYPAL_RECEIVER_EMAIL = "receiver_email";
+    public final static String PAYPAL_BUSINESS = "business";
+    public final static String PAYPAL_MC_GROSS = "mc_gross";
 
     private TransactionType transactionType;
     private PaymentStatus paymentStatus;
@@ -27,6 +30,7 @@ public class IPNPayment {
     private Double paymentGross;
     private String currency;
     private String txnId;
+    private String receiverEmail;
 
     public IPNPayment(Map<String, String> params) {
         try {
@@ -35,13 +39,22 @@ public class IPNPayment {
             logger.error("Invalid transaction type: ", params.get(PAYPAL_TXN_TYPE));
         }
 
-        paymentStatus = params.containsKey(PAYPAL_PAYMENT_STATUS) ? PaymentStatus.valueOf(params.get(PAYPAL_PAYMENT_STATUS)) : null;
+        // Parse defensively: cancel/eot IPNs may omit item_number, custom,
+        // payment_status or amounts. Throwing here would silently drop them.
+        try {
+            paymentStatus = params.containsKey(PAYPAL_PAYMENT_STATUS) ? PaymentStatus.valueOf(params.get(PAYPAL_PAYMENT_STATUS)) : null;
+        } catch (Exception e) {
+            logger.error("Invalid payment status: {}", params.get(PAYPAL_PAYMENT_STATUS));
+            paymentStatus = null;
+        }
         currency = getCurrencyFromIPN(params);
-        itemNumber = Long.parseLong(params.get(PAYPAL_ITEM_NUMBER));
+        itemNumber = parseLong(params.get(PAYPAL_ITEM_NUMBER));
         subscrId = params.get(PAYPAL_SUBSCR_ID);
-        userId = params.containsKey(PAYPAL_CUSTOM) ? Long.parseLong(params.get(PAYPAL_CUSTOM)) : Long.valueOf(0);
-        paymentGross = params.containsKey(PAYPAL_PAYMENT_GROSS) ? Double.parseDouble(params.get(PAYPAL_PAYMENT_GROSS)) : Double.valueOf(0);
+        userId = parseLong(params.get(PAYPAL_CUSTOM));
+        paymentGross = parseDouble(params.containsKey(PAYPAL_PAYMENT_GROSS) ? params.get(PAYPAL_PAYMENT_GROSS) : params.get(PAYPAL_MC_GROSS));
         txnId = params.get(PAYPAL_TXN_ID);
+        receiverEmail = !StringUtils.isEmpty(params.get(PAYPAL_RECEIVER_EMAIL))
+                ? params.get(PAYPAL_RECEIVER_EMAIL) : params.get(PAYPAL_BUSINESS);
     }
 
     public TransactionType getTransactionType() {
@@ -74,6 +87,28 @@ public class IPNPayment {
 
     public String getTxnId() {
         return txnId;
+    }
+
+    public String getReceiverEmail() {
+        return receiverEmail;
+    }
+
+    private Long parseLong(String value) {
+        try {
+            return StringUtils.isEmpty(value) ? null : Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            logger.error("Invalid numeric IPN value: {}", value);
+            return null;
+        }
+    }
+
+    private Double parseDouble(String value) {
+        try {
+            return StringUtils.isEmpty(value) ? null : Double.parseDouble(value.trim());
+        } catch (NumberFormatException e) {
+            logger.error("Invalid amount IPN value: {}", value);
+            return null;
+        }
     }
 
     private String getCurrencyFromIPN(Map<String, String> params) {
