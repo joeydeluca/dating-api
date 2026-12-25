@@ -70,6 +70,10 @@ public class PhotoService {
     public Photo cropPhoto(Long userId, Long photoId, int x, int y, int width, int height) throws IOException {
         Photo photo = photoRepository.getOne(photoId);
 
+        if(!userId.equals(photo.getProfileId())) {
+            throw new RuntimeException("Nice try");
+        }
+
         URL largePhotoUrl = new URL(photo.getLargeUrl());
         BufferedImage largeImage = ImageIO.read(largePhotoUrl);
 

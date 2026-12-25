@@ -11,6 +11,9 @@ import com.joe.dating.domain.user.models.EmailSubscription;
 import com.joe.dating.domain.user.models.Profile;
 import com.joe.dating.security.AuthContext;
 import com.joe.dating.security.AuthService;
+import com.joe.dating.security.RateLimiter;
+
+import javax.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -29,6 +32,7 @@ public class UserResource {
     private CaptchaService captchaService;
     private AuthService authService;
     private SubscriptionRepository subscriptionRepository;
+    private RateLimiter rateLimiter;
     private boolean isCaptchaEnabled;
 
     private final int DEFAULT_PAGE_SIZE = 10;
@@ -38,12 +42,22 @@ public class UserResource {
             CaptchaService captchaService,
             AuthService authService,
             SubscriptionRepository subscriptionRepository,
+            RateLimiter rateLimiter,
             @Value("${captcha.enable}") boolean isCaptchaEnabled) {
         this.userService = userService;
         this.captchaService = captchaService;
         this.authService = authService;
         this.isCaptchaEnabled = isCaptchaEnabled;
         this.subscriptionRepository = subscriptionRepository;
+        this.rateLimiter = rateLimiter;
+    }
+
+    /** IDOR guard: the token must belong to the user being modified. */
+    private void verifyOwnership(Long userId, String authToken) {
+        AuthContext authContext = this.authService.verifyToken(authToken);
+        if (!userId.equals(authContext.getUserId())) {
+            throw new NiceTryException();
+        }
     }
 
     @GetMapping("/{id}")
@@ -61,7 +75,8 @@ public class UserResource {
     }
 
     @PostMapping
-    public ResponseEntity<AuthContext> create(@RequestBody User user) {
+    public ResponseEntity<AuthContext> create(@RequestBody User user, HttpServletRequest request) {
+        rateLimiter.check("register:" + RateLimiter.clientIp(request), 5, 60 * 60 * 1000L);
         AuthContext authContext = userService.create(user.getEmail(), user.getUsername(), user.getPassword(), user.getGender(), user.getGenderSeeking());
         return ResponseEntity.ok(authContext);
     }
@@ -73,7 +88,7 @@ public class UserResource {
             @RequestHeader(value = "authorization") String authToken,
             @RequestHeader(value = "captcha", required = false) String captcha) {
 
-        this.authService.verifyToken(authToken);
+        verifyOwnership(userId, authToken);
 
         if (captcha != null && isCaptchaEnabled && !captchaService.verifyCaptcha(captcha)) {
             throw new RuntimeException("Captcha verification failed");
@@ -88,7 +103,7 @@ public class UserResource {
             @RequestBody Profile profile,
             @RequestHeader(value = "authorization") String authToken) {
 
-        this.authService.verifyToken(authToken);
+        verifyOwnership(userId, authToken);
 
         return ResponseEntity.ok(userService.updateProfile(userId, profile));
     }
@@ -99,7 +114,7 @@ public class UserResource {
             @RequestBody EmailSubscription emailSubscription,
             @RequestHeader(value = "authorization") String authToken) {
 
-        this.authService.verifyToken(authToken);
+        verifyOwnership(userId, authToken);
 
         return ResponseEntity.ok(userService.updateEmailSubscription(userId, emailSubscription));
     }
@@ -109,11 +124,7 @@ public class UserResource {
             @PathVariable("id") Long userId,
             @RequestHeader(value = "authorization") String authToken) {
 
-        this.authService.verifyToken(authToken);
-        AuthContext authContext = this.authService.verifyToken(authToken);
-        if(!userId.equals(authContext.getUserId())) {
-            throw new NiceTryException();
-        }
+        verifyOwnership(userId, authToken);
 
         userService.delete(userId);
 

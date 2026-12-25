@@ -11,10 +11,10 @@ public class RequestLoggingFilterConfig {
     public CommonsRequestLoggingFilter logFilter() {
         CommonsRequestLoggingFilter filter
                 = new CommonsRequestLoggingFilter();
-        filter.setIncludeQueryString(true);
-        filter.setIncludePayload(true);
+        filter.setIncludeQueryString(false); // query strings can carry tokens
+        filter.setIncludePayload(false); // payloads contain plaintext passwords
         filter.setMaxPayloadLength(10000);
-        filter.setIncludeHeaders(true);
+        filter.setIncludeHeaders(false); // headers contain JWTs
         filter.setAfterMessagePrefix("REQUEST DATA : ");
         return filter;
     }

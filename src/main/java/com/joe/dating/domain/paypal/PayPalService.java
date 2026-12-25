@@ -7,7 +7,9 @@ import com.joe.dating.domain.user.UserRepository;
 import com.joe.dating.domain.user.UserService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 
 import javax.transaction.Transactional;
 import java.util.Calendar;
@@ -24,32 +26,60 @@ public class PayPalService {
     private final UserRepository userRepository;
     private final UserService userService;
     private final CacheConfig cacheConfig;
+    private final String expectedReceiverEmail;
 
-    public PayPalService(IPNRepository ipnRepository, SubscriptionRepository subscriptionRepository, ProductPriceRepository productPriceRepository, UserRepository userRepository, UserService userService, CacheConfig cacheConfig) {
+    public PayPalService(IPNRepository ipnRepository, SubscriptionRepository subscriptionRepository, ProductPriceRepository productPriceRepository, UserRepository userRepository, UserService userService, CacheConfig cacheConfig,
+                         @Value("${paypal.business-email:${paypal.business-name:}}") String expectedReceiverEmail) {
         this.ipnRepository = ipnRepository;
         this.subscriptionRepository = subscriptionRepository;
         this.productPriceRepository = productPriceRepository;
         this.userRepository = userRepository;
         this.userService = userService;
         this.cacheConfig = cacheConfig;
+        this.expectedReceiverEmail = expectedReceiverEmail;
     }
 
     public void processIPN(String rawIPN, Map<String, String> paypalParams) {
         recordIPN(rawIPN, paypalParams);
 
         IPNPayment ipnPayment = new IPNPayment(paypalParams);
+        TransactionType txnType = ipnPayment.getTransactionType();
+        PaymentStatus status = ipnPayment.getPaymentStatus();
 
-        if(!TransactionType.subscr_payment.equals(ipnPayment.getTransactionType())) {
-            logger.info("Not processing paypal transaction type: {}", ipnPayment.getTransactionType());
+        // Subscription ended/cancelled: paid access ends.
+        if (TransactionType.subscr_cancel.equals(txnType) || TransactionType.subscr_eot.equals(txnType)) {
+            setUserAsUnpaid(ipnPayment, String.valueOf(txnType));
             return;
         }
-        if(!PaymentStatus.Completed.equals(ipnPayment.getPaymentStatus())) {
-            logger.info("Paypal payment status is not Complete: " + ipnPayment.getPaymentStatus());
+        // Refund / chargeback reversal: paid access ends.
+        if (PaymentStatus.Refunded.equals(status) || PaymentStatus.Reversed.equals(status)) {
+            setUserAsUnpaid(ipnPayment, "payment_status=" + status);
             return;
         }
+        // Reversal overturned in our favour: restore paid access.
+        if (PaymentStatus.Canceled_Reversal.equals(status)) {
+            User user = resolveUser(ipnPayment);
+            if (user != null) {
+                setUserAsPaid(user);
+                this.cacheConfig.evictUserId(user.getId());
+            }
+            return;
+        }
+
+        if(!TransactionType.subscr_payment.equals(txnType)) {
+            logger.info("Not processing paypal transaction type: {} txn_id={}", txnType, ipnPayment.getTxnId());
+            return;
+        }
+        if(!PaymentStatus.Completed.equals(status)) {
+            logger.info("Paypal payment status is not Complete: {} txn_id={}", status, ipnPayment.getTxnId());
+            return;
+        }
+
+        validateReceiver(ipnPayment);
 
         User user = getUser(ipnPayment.getUserId());
         ProductPrice productPrice = getProductPrice(ipnPayment.getItemNumber());
+        validateAmountAndCurrency(ipnPayment, productPrice);
 
         logger.info("executing: getSubscription");
         Subscription subscription = getSubscription(user, productPrice, ipnPayment.getSubscrId());
@@ -69,8 +99,73 @@ public class PayPalService {
         this.cacheConfig.evictUserId(user.getId());
     }
 
+    /**
+     * The payment must have been made TO us. Configured via
+     * paypal.business-email (env PAYPAL_BUSINESS_EMAIL), falling back to the
+     * existing paypal.business-name. If neither is set we log loudly and skip
+     * (so a missing config cannot silently break renewals), but it MUST be
+     * set in production.
+     */
+    private void validateReceiver(IPNPayment ipnPayment) {
+        if (StringUtils.isEmpty(expectedReceiverEmail)) {
+            logger.error("IPN receiver validation SKIPPED: paypal.business-email/business-name not configured. txn_id={}", ipnPayment.getTxnId());
+            return;
+        }
+        String receiver = ipnPayment.getReceiverEmail();
+        if (receiver == null || !expectedReceiverEmail.trim().equalsIgnoreCase(receiver.trim())) {
+            logger.error("IPN receiver mismatch: expected={} actual={} txn_id={}", expectedReceiverEmail, receiver, ipnPayment.getTxnId());
+            throw new IllegalArgumentException("IPN receiver_email mismatch, txn_id=" + ipnPayment.getTxnId());
+        }
+    }
+
+    private void validateAmountAndCurrency(IPNPayment ipnPayment, ProductPrice productPrice) {
+        String expectedCurrency = StringUtils.isEmpty(productPrice.getCurrency()) ? "USD" : productPrice.getCurrency();
+        if (ipnPayment.getCurrency() == null || !expectedCurrency.equalsIgnoreCase(ipnPayment.getCurrency())) {
+            logger.error("IPN currency mismatch: expected={} actual={} txn_id={}", expectedCurrency, ipnPayment.getCurrency(), ipnPayment.getTxnId());
+            throw new IllegalArgumentException("IPN currency mismatch, txn_id=" + ipnPayment.getTxnId());
+        }
+        // Amount must cover the product price. ">=" (not "==") so renewals of
+        // subscriptions sold at an older, higher price still credit, while a
+        // crafted tiny payment for an expensive tier is rejected.
+        Double gross = ipnPayment.getPaymentGross();
+        if (gross == null || productPrice.getPrice() == null || gross < productPrice.getPrice() - 0.01) {
+            logger.error("IPN amount too low: expected>={} actual={} txn_id={}", productPrice.getPrice(), gross, ipnPayment.getTxnId());
+            throw new IllegalArgumentException("IPN amount mismatch, txn_id=" + ipnPayment.getTxnId());
+        }
+    }
+
+    /** Resolve the user from custom=userId, falling back to the subscription id. */
+    private User resolveUser(IPNPayment ipnPayment) {
+        if (ipnPayment.getUserId() != null) {
+            User user = userRepository.findOne(ipnPayment.getUserId());
+            if (user != null) {
+                return user;
+            }
+        }
+        if (!StringUtils.isEmpty(ipnPayment.getSubscrId())) {
+            Subscription subscription = subscriptionRepository.findByProcessorSubscriptionId(ipnPayment.getSubscrId());
+            if (subscription != null) {
+                return subscription.getUser();
+            }
+        }
+        logger.error("IPN: could not resolve user. custom={} subscr_id={} txn_id={}",
+                ipnPayment.getUserId(), ipnPayment.getSubscrId(), ipnPayment.getTxnId());
+        return null;
+    }
+
+    private void setUserAsUnpaid(IPNPayment ipnPayment, String reason) {
+        User user = resolveUser(ipnPayment);
+        if (user == null) {
+            return;
+        }
+        logger.info("Setting user as unpaid ({}). user: {} txn_id={}", reason, user.getId(), ipnPayment.getTxnId());
+        user.setIsPaid(false);
+        userRepository.save(user);
+        this.cacheConfig.evictUserId(user.getId());
+    }
+
     private User getUser(Long userId) {
-        User user = userRepository.findOne(userId);
+        User user = userId == null ? null : userRepository.findOne(userId);
         if(user == null) {
             throw new IllegalArgumentException("Could not find user for: " + userId);
         }
@@ -79,7 +174,7 @@ public class PayPalService {
     }
 
     private ProductPrice getProductPrice(Long productPriceId) {
-        ProductPrice productPrice = productPriceRepository.findOne(productPriceId);
+        ProductPrice productPrice = productPriceId == null ? null : productPriceRepository.findOne(productPriceId);
         if(productPrice == null) {
             throw new IllegalArgumentException("Could not find productprice: " + productPriceId);
         }
@@ -121,7 +216,7 @@ public class PayPalService {
     }
 
     private void checkForDuplicateTransaction(Subscription subscription, String paypalTransactionId) {
-        if(subscription.getTransactions().stream().filter(t -> paypalTransactionId.equals(t.getProcessorTransactionId())).count() == 1) {
+        if(subscription.getTransactions().stream().filter(t -> paypalTransactionId.equals(t.getProcessorTransactionId())).count() >= 1) {
             throw new RuntimeException("Duplicate paypal transaction. paypal transaction id = " + paypalTransactionId);
         }
     }

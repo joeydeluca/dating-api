@@ -1,6 +1,5 @@
 package com.joe.dating.domain.user;
 
-import com.joe.dating.common.Util;
 import com.joe.dating.domain.payment.Subscription;
 import com.joe.dating.domain.payment.SubscriptionRepository;
 import com.joe.dating.domain.user.models.CompletionStatus;
@@ -12,6 +11,7 @@ import com.joe.dating.email_verification.EmailVerificationService;
 import com.joe.dating.rest.RecipientProfile;
 import com.joe.dating.security.AuthContext;
 import com.joe.dating.security.AuthService;
+import com.joe.dating.security.PasswordService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,6 +41,7 @@ public class UserService {
     private UserRepository userRepository;
     private EmailVerificationService emailVerificationService;
     private AuthService authService;
+    private PasswordService passwordService;
     private final SubscriptionRepository subscriptionRepository;
     private boolean enableEmailVerification;
 
@@ -48,12 +49,14 @@ public class UserService {
             UserRepository userRepository,
             EmailVerificationService emailVerificationService,
             AuthService authService,
+            PasswordService passwordService,
             SubscriptionRepository subscriptionRepository,
             @Value("${email.validation.enable}") boolean enableEmailVerification
     ) {
         this.userRepository = userRepository;
         this.emailVerificationService = emailVerificationService;
         this.authService = authService;
+        this.passwordService = passwordService;
         this.enableEmailVerification = enableEmailVerification;
         this.subscriptionRepository = subscriptionRepository;
     }
@@ -81,7 +84,7 @@ public class UserService {
         User user = new User();
         user.setEmail(email);
         user.setUsername(username);
-        user.setPassword(Util.md5(password));
+        user.setPassword(passwordService.encode(password));
         user.setGender(gender);
         user.setGenderSeeking(genderSeeking);
         user.setCompletionStatus(CompletionStatus.INCOMPLETE);

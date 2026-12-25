@@ -6,4 +6,5 @@ import java.util.List;
 
 public interface SubscriptionRepository extends JpaRepository<Subscription, Long> {
     List<Subscription> findByUserId(Long userId);
+    Subscription findByProcessorSubscriptionId(String processorSubscriptionId);
 }

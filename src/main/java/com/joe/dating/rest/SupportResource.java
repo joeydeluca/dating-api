@@ -1,7 +1,6 @@
 package com.joe.dating.rest;
 
 import com.joe.dating.common.NotFoundException;
-import com.joe.dating.common.Util;
 import com.joe.dating.domain.passwordreset.PasswordResetRequest;
 import com.joe.dating.domain.passwordreset.PasswordResetRequestRepository;
 import com.joe.dating.domain.user.User;
@@ -11,16 +10,17 @@ import com.joe.dating.email_sending.PasswordResetEmail;
 import com.joe.dating.email_sending.SupportEmail;
 import com.joe.dating.security.AuthContext;
 import com.joe.dating.security.AuthService;
+import com.joe.dating.security.PasswordService;
+import com.joe.dating.security.RateLimiter;
+
+import javax.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Date;
 import java.util.Optional;
 import java.util.UUID;
-
-import static com.joe.dating.config.CacheConfig.*;
 
 @RestController
 @RequestMapping("/api/support")
@@ -31,12 +31,19 @@ public class SupportResource {
     private final AuthService authService;
     private final UserRepository userRepository;
     private final PasswordResetRequestRepository passwordResetRequestRepository;
+    private final PasswordService passwordService;
+    private final RateLimiter rateLimiter;
 
-    public SupportResource(EmailSender emailSender, AuthService authService, UserRepository userRepository, PasswordResetRequestRepository passwordResetRequestRepository) {
+    /** Reset links expire 1 hour after request (requested_date already stored; no schema change). */
+    static final long RESET_TOKEN_TTL_MILLIS = 60 * 60 * 1000L;
+
+    public SupportResource(EmailSender emailSender, AuthService authService, UserRepository userRepository, PasswordResetRequestRepository passwordResetRequestRepository, PasswordService passwordService, RateLimiter rateLimiter) {
         this.emailSender = emailSender;
         this.authService = authService;
         this.userRepository = userRepository;
         this.passwordResetRequestRepository = passwordResetRequestRepository;
+        this.passwordService = passwordService;
+        this.rateLimiter = rateLimiter;
     }
 
     @PostMapping("contact")
@@ -51,7 +58,11 @@ public class SupportResource {
     }
 
     @PostMapping("password-reset")
-    public void sendPasswordResetLink(@RequestBody String email) {
+    public void sendPasswordResetLink(@RequestBody String email, HttpServletRequest request) {
+        String ip = RateLimiter.clientIp(request);
+        // 3 reset emails / hour per IP+email, 10 / hour per IP
+        rateLimiter.check("pwreset:" + ip + ":" + String.valueOf(email).trim().toLowerCase(), 3, 60 * 60 * 1000L);
+        rateLimiter.check("pwreset-ip:" + ip, 10, 60 * 60 * 1000L);
         logger.info("Initiating password reset workflow. email=" + email);
         String requestId = UUID.randomUUID().toString();
 
@@ -72,11 +83,16 @@ public class SupportResource {
     }
 
     @PutMapping("password-reset")
-    public void sendPasswordResetLink(@RequestBody PasswordReset passwordReset) {
+    public void sendPasswordResetLink(@RequestBody PasswordReset passwordReset, HttpServletRequest request) {
+        rateLimiter.check("pwreset-submit:" + RateLimiter.clientIp(request), 10, 60 * 60 * 1000L);
         logger.info("Processing password reset link. requestId=" + passwordReset.requestId);
         PasswordResetRequest passwordResetRequest = passwordResetRequestRepository.findOne(passwordReset.requestId);
         if(passwordResetRequest == null || passwordResetRequest.getResetCompletedDate() != null) {
             throw new RuntimeException("Invalid request id");
+        }
+        Date requestedDate = passwordResetRequest.getRequestedDate();
+        if(requestedDate == null || System.currentTimeMillis() - requestedDate.getTime() > RESET_TOKEN_TTL_MILLIS) {
+            throw new RuntimeException("Password reset link expired");
         }
 
         User user = userRepository.findOne(passwordResetRequest.getUserId());
@@ -84,7 +100,7 @@ public class SupportResource {
             throw new NotFoundException();
         }
 
-        user.setPassword(Util.md5(passwordReset.password));
+        user.setPassword(passwordService.encode(passwordReset.password));
         userRepository.save(user);
 
         passwordResetRequest.setResetCompletedDate(new Date());
@@ -99,21 +115,6 @@ public class SupportResource {
 
         logger.info("APP_LOG: user_id=" + authContext.getUserId() + "; " + message);
     }
-
-    @CacheEvict(cacheNames = {
-            PROFILE_SEARCH_CACHE,
-            USER_BY_ID_CACHE,
-            PROFILE_VIEWS_BY_ID_CACHE,
-            FLIRTS_BY_ID_CACHE,
-            FAVORITES_BY_ID_CACHE,
-            MESSAGES_BY_ID_CACHE,
-            PAYMENT_CACHE
-    }, allEntries = true)
-    @GetMapping("cache-evict")
-    public void evictCache() {
-        logger.info("Cache Evicted");
-    }
-
 
     static class PasswordReset {
         public String requestId;

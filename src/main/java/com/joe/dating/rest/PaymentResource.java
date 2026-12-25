@@ -6,13 +6,10 @@ import com.joe.dating.security.AuthService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.cache.annotation.Cacheable;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestTemplate;
 
@@ -21,7 +18,6 @@ import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Map;
 
-import static com.joe.dating.config.CacheConfig.PAYMENT_CACHE;
 
 @RestController
 @RequestMapping("/api/payment")
@@ -54,37 +50,39 @@ public class PaymentResource {
 
     @PostMapping("/ipn")
     public ResponseEntity<Void> ipn(@RequestBody String rawBody, HttpServletRequest request) {
-        logger.info("IPN received. ipn={}", rawBody);
+        // Do not log the raw body: it contains payer PII. txn_id/type are enough.
+        String txnId = request.getParameter("txn_id");
+        logger.info("IPN received. txn_type={} txn_id={}", request.getParameter("txn_type"), txnId);
 
         try {
             Map<String, String> paramsForService = new HashMap<>();
-            MultiValueMap<String, String> paramsForHttp = new LinkedMultiValueMap<>();
+            Enumeration<String> names = request.getParameterNames();
+            while (names.hasMoreElements()) {
+                String param = names.nextElement();
+                paramsForService.put(param, request.getParameter(param));
+            }
 
-            setParams(request, paramsForService, paramsForHttp);
-
-            if (verifyWithPayPal(paramsForHttp)) {
+            if (verifyWithPayPal(rawBody)) {
                 payPalService.processIPN(rawBody, paramsForService);
+            } else {
+                logger.error("IPN verification failed. txn_id={}", txnId);
             }
 
         } catch (Exception e) {
-            logger.error("IPN failed. ipn={}", rawBody);
+            // Still return 200 (PayPal retries/disables IPN on failures), but
+            // make the failure impossible to miss in logs/alerting.
+            logger.error("IPN processing FAILED. txn_id={} error={}", txnId, e.getMessage(), e);
         }
 
         return ResponseEntity.ok().build();
     }
 
-    private void setParams(HttpServletRequest request, Map<String, String> paramsForService, MultiValueMap<String, String> paramsForHttp) {
-        paramsForHttp.add(PARAM_NAME_CMD, PARAM_VAL_CMD);
-        Enumeration<String> names = request.getParameterNames();
-        while (names.hasMoreElements()) {
-            String param = names.nextElement();
-            String value = request.getParameter( param );
-            paramsForHttp.add(param, value);
-            paramsForService.put(param, value);
-        }
-    }
-
-    private boolean verifyWithPayPal(MultiValueMap<String, String> paramsForHttp) {
+    /**
+     * PayPal requires the verification postback to echo the IPN message
+     * EXACTLY as received (same fields, same encoding/order), prefixed with
+     * cmd=_notify-validate. Re-encoding parsed params can yield INVALID.
+     */
+    private boolean verifyWithPayPal(String rawBody) {
         if(!enablePaypalIpnVerification) {
             logger.warn("Paypal IPN verification is disabled. Skipping verification.");
             return true;
@@ -92,7 +90,7 @@ public class PaymentResource {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-        HttpEntity<MultiValueMap<String, String>> httpEntity = new HttpEntity<>(paramsForHttp, headers);
+        HttpEntity<String> httpEntity = new HttpEntity<>(PARAM_NAME_CMD + "=" + PARAM_VAL_CMD + "&" + rawBody, headers);
         ResponseEntity<String> response = new RestTemplate().postForEntity( paypalVerifyUrl, httpEntity , String.class);
 
         if(response == null) {
@@ -101,14 +99,16 @@ public class PaymentResource {
         }
 
         if(!RESP_VERIFIED.equals(response.getBody())) {
-            logger.error("Paypal IPN validation failed");
+            logger.error("Paypal IPN validation failed: {}", response.getBody());
             return false;
         }
 
         return true;
     }
 
-    @Cacheable(cacheNames = PAYMENT_CACHE, key = "#root.methodName")
+    // NOTE: do not @Cacheable this method. The cache proxy would serve the
+    // cached response without running verifyToken, letting any bogus token in
+    // (observed live 2026-12-24).
     @GetMapping("/request")
     public ResponseEntity<PaymentPageData> request(@RequestHeader(value = "authorization") String authToken) {
         this.authService.verifyToken(authToken);
