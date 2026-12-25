@@ -2,6 +2,7 @@ package com.joe.dating.domain.photo;
 
 import com.joe.dating.cloud.CloudStorage;
 import com.joe.dating.cloud.RekognitionService;
+import com.joe.dating.common.NiceTryException;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserService;
 import org.imgscalr.Scalr;
@@ -51,17 +52,28 @@ public class PhotoService {
 
         String s3filename = getLargePhotoFilename(photo.getId());
 
-        cloudStorage.uploadImage(getInputStream(largeImage), getLargePhotoFilename(photo.getId()));
-        photo.setLargeFilename(s3filename);
-
-        photo.incrementVersion();
-
         try {
+            cloudStorage.uploadImage(getInputStream(largeImage), s3filename);
+            photo.setLargeFilename(s3filename);
+
+            photo.incrementVersion();
+
             rekognitionService.executeImageModeration(s3filename);
             return photoRepository.save(photo);
         } catch (Exception e) {
-            cloudStorage.deleteImage(s3filename);
-            photoRepository.delete(photo);
+            // Row was saved before upload (to get its id for the filename), so
+            // any failure from here on must not leave an orphan row/object.
+            // Cleanup is best effort and must not mask the original failure.
+            try {
+                cloudStorage.deleteImage(s3filename);
+            } catch (Exception deleteException) {
+                logger.error("Error deleting file from CloudStorage after failed createPhoto. filename=" + s3filename, deleteException);
+            }
+            try {
+                photoRepository.delete(photo);
+            } catch (Exception deleteException) {
+                logger.error("Error deleting photo row after failed createPhoto. photoId=" + photo.getId(), deleteException);
+            }
             throw e;
         }
     }
@@ -71,7 +83,7 @@ public class PhotoService {
         Photo photo = photoRepository.getOne(photoId);
 
         if(!userId.equals(photo.getProfileId())) {
-            throw new RuntimeException("Nice try");
+            throw new NiceTryException();
         }
 
         URL largePhotoUrl = new URL(photo.getLargeUrl());
@@ -93,7 +105,7 @@ public class PhotoService {
         Photo photo = photoRepository.getOne(photoId);
 
         if(!userId.equals(photo.getProfileId())) {
-            throw new RuntimeException("Nice try");
+            throw new NiceTryException();
         }
 
         User user = userService.findOne(userId);
@@ -121,10 +133,21 @@ public class PhotoService {
         Photo photo = photoRepository.getOne(photoId);
 
         if(!userId.equals(photo.getProfileId())) {
-            throw new RuntimeException("Nice try");
+            throw new NiceTryException();
         }
 
         photoRepository.delete(photo);
+
+        // hasProfilePhoto is only set when a photo is chosen as the profile
+        // photo (setProfilePhoto clears any previous one), so deleting that
+        // photo means there is no longer a profile photo.
+        if(photo.isProfilePhoto()) {
+            User user = userService.findOne(userId);
+            if(user != null && user.getProfile() != null && user.getProfile().getHasProfilePhoto()) {
+                user.getProfile().setHasProfilePhoto(false);
+                userService.save(user);
+            }
+        }
 
         if(photo.getLargeFilename() != null) {
             try {

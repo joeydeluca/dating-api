@@ -2,6 +2,7 @@ package com.joe.dating.domain.photo;
 
 import com.joe.dating.cloud.CloudStorage;
 import com.joe.dating.cloud.RekognitionService;
+import com.joe.dating.common.NiceTryException;
 import com.joe.dating.domain.user.UserService;
 import org.junit.Test;
 
@@ -9,7 +10,7 @@ import static org.mockito.Mockito.*;
 
 public class PhotoServiceCropTest {
 
-    @Test(expected = RuntimeException.class)
+    @Test(expected = NiceTryException.class)
     public void cropPhoto_otherUsersPhoto_rejected() throws Exception {
         PhotoRepository repo = mock(PhotoRepository.class);
         Photo photo = new Photo();
