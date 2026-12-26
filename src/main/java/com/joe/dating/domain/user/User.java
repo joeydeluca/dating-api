@@ -62,11 +62,13 @@ public class User extends DatingEntity {
     private int completionStatus;
 
     /**
-     * 'Y' only when the address passed the deliverability check at
-     * registration (email.validation.enable). It is NOT proof of inbox
-     * ownership and must never be set from a request body: registration
-     * and join-completion ignore any client-supplied value. Column is
-     * added by docs/phase-1-migration.sql (prod ddl-auto=none).
+     * 'Y' when the address passed the deliverability check at
+     * registration (email.validation.enable, on in prod -- failing it
+     * blocks joining, so historically every member is verified and the
+     * migration backfills existing rows to 'Y'). It is NOT proof of
+     * inbox ownership and must never be set from a request body:
+     * registration and join-completion ignore any client-supplied
+     * value. Column added by docs/phase-1-migration.sql.
      */
     @Column(name = "email_verified")
     private String emailVerified;

@@ -85,10 +85,12 @@ public class UserService {
         }
 
         User user = new User();
-        // Only true when the deliverability check above actually ran and
-        // passed. When email.validation.enable=false this stays false, so
-        // the "Verified email & photo" badge is never shown on an
-        // unchecked address.
+        // True when the deliverability check above ran and passed (prod:
+        // email.validation.enable=true, and failing it blocks joining --
+        // historically every member is verified; migration backfills
+        // existing rows). If validation is disabled in some environment
+        // this stays false so the badge is never shown on an unchecked
+        // address there.
         user.setEmailVerified(enableEmailVerification);
         user.setEmail(email);
         user.setUsername(username);

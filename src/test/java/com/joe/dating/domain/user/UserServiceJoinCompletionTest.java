@@ -9,6 +9,7 @@ import com.joe.dating.domain.user.models.Gender;
 import com.joe.dating.domain.user.models.Profile;
 import com.joe.dating.domain.validaiton.ValidationException;
 import com.joe.dating.email_verification.EmailVerificationService;
+import com.joe.dating.rest.RecipientProfile;
 import com.joe.dating.security.AuthContext;
 import com.joe.dating.security.AuthService;
 import com.joe.dating.security.PasswordService;
@@ -188,5 +189,63 @@ public class UserServiceJoinCompletionTest {
         ArgumentCaptor<User> captor = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(captor.capture());
         assertTrue(captor.getValue().isEmailVerified());
+    }
+
+    @Test
+    public void register_emailVerificationEnabledAndFailed_cannotJoin() {
+        // Historically (prod): failing the deliverability check blocks
+        // joining entirely -- no user row is created.
+        UserService verifyingService = new UserService(userRepository, emailVerificationService,
+                mock(AuthService.class), mock(PasswordService.class),
+                mock(SubscriptionRepository.class), true);
+        when(userRepository.findByEmail(anyString())).thenReturn(Collections.<User>emptyList());
+        when(userRepository.findByUsername(anyString())).thenReturn(Collections.<User>emptyList());
+        when(emailVerificationService.verify("bad@test.local")).thenReturn(false);
+
+        try {
+            verifyingService.create("bad@test.local", "alice", "password123", Gender.W, Gender.M);
+            fail("expected ValidationException");
+        } catch (ValidationException expected) {
+            // expected
+        }
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    public void joinCompletion_preservesBackfilledEmailVerified() {
+        // Existing users are backfilled email_verified='Y' by the
+        // migration; a client payload claiming otherwise must not
+        // clear it (and cannot set it either).
+        existingUser.setEmailVerified(true);
+        User join = joinUser(LocalDate.now().minusYears(30), basicsProfile());
+        join.setEmailVerified(false);
+
+        User result = userService.completeUserJoin(1L, join);
+
+        assertTrue(result.isEmailVerified());
+    }
+
+    @Test
+    public void badgeData_backfilledUserWithPhoto_bothTrue() {
+        existingUser.setEmailVerified(true);
+        Profile profile = basicsProfile();
+        profile.setHasProfilePhoto(true);
+        existingUser.setProfile(profile);
+
+        RecipientProfile dto = new RecipientProfile(existingUser);
+
+        assertTrue(dto.isEmailVerified());
+        assertTrue(dto.isHasProfilePhoto());
+    }
+
+    @Test
+    public void badgeData_verifiedWithoutPhoto_photoFalse() {
+        existingUser.setEmailVerified(true);
+        existingUser.setProfile(basicsProfile());
+
+        RecipientProfile dto = new RecipientProfile(existingUser);
+
+        assertTrue(dto.isEmailVerified());
+        assertFalse(dto.isHasProfilePhoto());
     }
 }

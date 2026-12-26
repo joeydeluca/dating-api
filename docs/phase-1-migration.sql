@@ -6,8 +6,11 @@
 -- the new code queries blocks/profile_reports and users.email_verified
 -- on ordinary requests (search, profile view), so deploying first would
 -- break those endpoints until the DDL lands. Snapshot RDS first.
--- All changes are additive; no existing table or data is altered except
--- the new email_verified column (defaults to 'N' = not verified).
+-- All changes are additive. The new email_verified column defaults to
+-- 'N' for NEW registrations (the API sets 'Y' only after the registration
+-- deliverability check passes), and existing rows are backfilled to 'Y':
+-- historically nobody could join without passing that check in prod
+-- (Joey, 2026-12-25), so every existing account is verified by definition.
 --
 -- Rollback (only if the API build is also rolled back):
 --   DROP TABLE IF EXISTS profile_reports;
@@ -36,7 +39,11 @@ CREATE TABLE IF NOT EXISTS profile_reports (
   KEY idx_reports_reporter (reporter_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
--- Run once. If it errors with "Duplicate column name", it already ran.
--- 'Y' is set at registration only when email.validation.enable=true and
--- the deliverability check passed; existing users stay 'N'.
+-- Run once. If it errors with "Duplicate column name", it already ran;
+-- in that case still run the UPDATE below if it has not run yet.
+-- New registrations: column default 'N'; API sets 'Y' at registration
+-- when email.validation.enable=true (prod) and the Mailgun
+-- deliverability check passes -- failing it blocks joining entirely.
+-- Existing users: backfilled 'Y' (see header). Idempotent.
 ALTER TABLE users ADD COLUMN email_verified varchar(1) NOT NULL DEFAULT 'N';
+UPDATE users SET email_verified = 'Y' WHERE email_verified <> 'Y';
