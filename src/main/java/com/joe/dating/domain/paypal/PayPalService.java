@@ -79,7 +79,7 @@ public class PayPalService {
 
         User user = getUser(ipnPayment.getUserId());
         ProductPrice productPrice = getProductPrice(ipnPayment.getItemNumber());
-        validateAmountAndCurrency(ipnPayment, productPrice);
+        validateAmountAndCurrency(ipnPayment, productPrice, user);
 
         logger.info("executing: getSubscription");
         Subscription subscription = getSubscription(user, productPrice, ipnPayment.getSubscrId());
@@ -118,7 +118,7 @@ public class PayPalService {
         }
     }
 
-    private void validateAmountAndCurrency(IPNPayment ipnPayment, ProductPrice productPrice) {
+    private void validateAmountAndCurrency(IPNPayment ipnPayment, ProductPrice productPrice, User user) {
         String expectedCurrency = StringUtils.isEmpty(productPrice.getCurrency()) ? "USD" : productPrice.getCurrency();
         if (ipnPayment.getCurrency() == null || !expectedCurrency.equalsIgnoreCase(ipnPayment.getCurrency())) {
             logger.error("IPN currency mismatch: expected={} actual={} txn_id={}", expectedCurrency, ipnPayment.getCurrency(), ipnPayment.getTxnId());
@@ -128,10 +128,43 @@ public class PayPalService {
         // subscriptions sold at an older, higher price still credit, while a
         // crafted tiny payment for an expensive tier is rejected.
         Double gross = ipnPayment.getPaymentGross();
-        if (gross == null || productPrice.getPrice() == null || gross < productPrice.getPrice() - 0.01) {
-            logger.error("IPN amount too low: expected>={} actual={} txn_id={}", productPrice.getPrice(), gross, ipnPayment.getTxnId());
-            throw new IllegalArgumentException("IPN amount mismatch, txn_id=" + ipnPayment.getTxnId());
+        if (gross != null && productPrice.getPrice() != null && gross >= productPrice.getPrice() - 0.01) {
+            return;
         }
+        // Grandfathering (Phase 2 reprice): a renewal of a subscription
+        // that already exists and has paid before, at no less than it
+        // has historically paid, is accepted even if the product row
+        // now costs more. The primary defence is docs/phase-2-pricing.sql
+        // (insert new rows, disable old, never reprice in place, so
+        // renewals keep validating against their original row); this
+        // covers the in-place-reprice mistake. A first purchase has no
+        // prior transaction, so a crafted tiny payment still fails.
+        if (gross != null && isGrandfatheredRenewal(ipnPayment, user, gross)) {
+            logger.info("IPN grandfathered renewal accepted: amount={} currentPrice={} subscr_id={} txn_id={}",
+                    gross, productPrice.getPrice(), ipnPayment.getSubscrId(), ipnPayment.getTxnId());
+            return;
+        }
+        logger.error("IPN amount too low: expected>={} actual={} txn_id={}", productPrice.getPrice(), gross, ipnPayment.getTxnId());
+        throw new IllegalArgumentException("IPN amount mismatch, txn_id=" + ipnPayment.getTxnId());
+    }
+
+    private boolean isGrandfatheredRenewal(IPNPayment ipnPayment, User user, double gross) {
+        if (StringUtils.isEmpty(ipnPayment.getSubscrId()) || user == null) {
+            return false;
+        }
+        Subscription existing = subscriptionRepository.findByProcessorSubscriptionId(ipnPayment.getSubscrId());
+        if (existing == null || existing.getUser() == null
+                || !user.getId().equals(existing.getUser().getId())
+                || existing.getTransactions().isEmpty()) {
+            return false;
+        }
+        int historicalFloor = Integer.MAX_VALUE;
+        for (Transaction prior : existing.getTransactions()) {
+            historicalFloor = Math.min(historicalFloor, prior.getAmountPaid());
+        }
+        // amount_paid is an int column (19.99 was stored as 19), so
+        // allow $1 of truncation slack under the historical floor.
+        return gross >= historicalFloor - 1.00;
     }
 
     /** Resolve the user from custom=userId, falling back to the subscription id. */

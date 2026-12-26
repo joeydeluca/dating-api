@@ -1,6 +1,10 @@
 package com.joe.dating.rest;
 
 import com.joe.dating.common.NiceTryException;
+import com.joe.dating.common.PaywallException;
+import com.joe.dating.domain.entitlement.PaywallDecision;
+import com.joe.dating.domain.entitlement.PaywallService;
+import com.joe.dating.domain.validaiton.ValidationException;
 import com.joe.dating.domain.block.BlockService;
 import com.joe.dating.domain.report.ReportReason;
 import com.joe.dating.domain.report.ReportService;
@@ -58,8 +62,9 @@ public class RecipientProfileResource {
     private final BlockService blockService;
     private final ReportService reportService;
     private final RateLimiter rateLimiter;
+    private final PaywallService paywallService;
 
-    public RecipientProfileResource(RecipientProfileService recipientProfileService, AuthService authService, FlirtRepository flirtRepository, FavoriteRepository favoriteRepository, UserService userService, MessageRepository messageRepository, ProfileViewRepository profileViewRepository, EmailSender emailSender, Configuration freemarkerConfiguration, BlockService blockService, ReportService reportService, RateLimiter rateLimiter) {
+    public RecipientProfileResource(RecipientProfileService recipientProfileService, AuthService authService, FlirtRepository flirtRepository, FavoriteRepository favoriteRepository, UserService userService, MessageRepository messageRepository, ProfileViewRepository profileViewRepository, EmailSender emailSender, Configuration freemarkerConfiguration, BlockService blockService, ReportService reportService, RateLimiter rateLimiter, PaywallService paywallService) {
         this.recipientProfileService = recipientProfileService;
         this.authService = authService;
         this.flirtRepository = flirtRepository;
@@ -72,6 +77,7 @@ public class RecipientProfileResource {
         this.blockService = blockService;
         this.reportService = reportService;
         this.rateLimiter = rateLimiter;
+        this.paywallService = paywallService;
     }
 
     /**
@@ -231,15 +237,35 @@ public class RecipientProfileResource {
 
         assertNotBlocked(authContext, recipientUserId);
 
-        if(!authContext.isPaid()) {
-            logger.info("Unpaid member is trying to send message; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
+        if (recipientUserId != null && recipientUserId.equals(authContext.getUserId())) {
             throw new NiceTryException();
         }
-
-        Message message = new Message();
+        if (messageText == null || messageText.trim().isEmpty()) {
+            // An empty intro would burn the free intro for nothing.
+            throw new ValidationException("message", "Message cannot be empty");
+        }
 
         User user = userService.findOne(authContext.getUserId());
         User recipientUser = userService.findOne(recipientUserId);
+
+        // Phase 2 paywall. Paid status from the DB row, not the JWT
+        // claim (30-day tokens are stale after purchase/lapse).
+        // Free: 1 intro total + first reply per inbound conversation;
+        // continuing a conversation is paid. See docs/PHASE-2.md.
+        PaywallDecision decision = paywallService.checkSend(
+                authContext.getUserId(), recipientUserId, user.isPaid());
+        if (!decision.isAllowed()) {
+            logger.info("Paywall blocked send; fromProfileId={}, toProfileId={}, reason={}",
+                    authContext.getUserId(), recipientUserId, decision.getReason());
+            if (decision.getReason() == PaywallDecision.Reason.LEGACY_UNPAID_BLOCKED) {
+                throw new NiceTryException();
+            }
+            throw new PaywallException(decision, recipientUserId);
+        }
+        logger.info("Send allowed; fromProfileId={}, toProfileId={}, reason={}",
+                authContext.getUserId(), recipientUserId, decision.getReason());
+
+        Message message = new Message();
 
         message.setFromUser(user);
         message.setToUser(recipientUser);
@@ -264,10 +290,9 @@ public class RecipientProfileResource {
 
         logger.info("Attempting to mark messages as read; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
 
-        if(!authContext.isPaid()) {
-            logger.info("Unpaid member is trying to read messages; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
-            throw new NiceTryException();
-        }
+        // Phase 2: receiving and reading messages is free. The
+        // paywall is on continuing to send, not on reading what
+        // someone sent you.
 
         List<Message> messages = messageRepository.findByFromUserIdAndToUserId(recipientUserId, authContext.getUserId());
         if(messages == null) {
@@ -286,6 +311,37 @@ public class RecipientProfileResource {
         });
 
         return ResponseEntity.ok().build();
+    }
+
+    /**
+     * Account-level entitlement so the client can show free-intro
+     * state before the member composes anything.
+     */
+    @GetMapping("/entitlement")
+    public ResponseEntity<EntitlementDto> entitlement(
+            @RequestHeader(value = "authorization") String authToken) {
+        AuthContext authContext = this.authService.verifyToken(authToken);
+        User user = userService.findOne(authContext.getUserId());
+        return ResponseEntity.ok(EntitlementDto.account(user.isPaid(), paywallService.isEnabled(),
+                paywallService.getFreeIntroLimit(), paywallService.freeIntrosUsed(authContext.getUserId())));
+    }
+
+    /**
+     * Per-recipient entitlement: can this member send to this person
+     * right now, and if not, which paywall reason applies? Lets the
+     * client render "Continue conversation with X" up front.
+     */
+    @GetMapping("/{recipientUserId}/entitlement")
+    public ResponseEntity<EntitlementDto> entitlementForRecipient(
+            @RequestHeader(value = "authorization") String authToken,
+            @PathVariable("recipientUserId") Long recipientUserId) {
+        AuthContext authContext = this.authService.verifyToken(authToken);
+        assertNotBlocked(authContext, recipientUserId);
+        User user = userService.findOne(authContext.getUserId());
+        PaywallDecision decision = paywallService.checkSend(
+                authContext.getUserId(), recipientUserId, user.isPaid());
+        return ResponseEntity.ok(EntitlementDto.forRecipient(
+                user.isPaid(), paywallService.isEnabled(), recipientUserId, decision));
     }
 
     @GetMapping("/favorites")

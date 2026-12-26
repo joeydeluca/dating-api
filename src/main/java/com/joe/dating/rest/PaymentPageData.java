@@ -12,6 +12,8 @@ public class PaymentPageData {
     private String paypalReturnUrl;
     private String paypalUnsubscribeUrl;
     private String paypalBusinessName;
+    private boolean phase2PricingEnabled;
+    private boolean stripeEnabled;
 
     public List<ProductPrice> getProductPrices() {
         return productPrices;
@@ -59,6 +61,22 @@ public class PaymentPageData {
 
     public void setPaypalBusinessName(String paypalBusinessName) {
         this.paypalBusinessName = paypalBusinessName;
+    }
+
+    public boolean isPhase2PricingEnabled() {
+        return phase2PricingEnabled;
+    }
+
+    public void setPhase2PricingEnabled(boolean phase2PricingEnabled) {
+        this.phase2PricingEnabled = phase2PricingEnabled;
+    }
+
+    public boolean isStripeEnabled() {
+        return stripeEnabled;
+    }
+
+    public void setStripeEnabled(boolean stripeEnabled) {
+        this.stripeEnabled = stripeEnabled;
     }
 
     public String getPaypalUnsubscribeUrl() {

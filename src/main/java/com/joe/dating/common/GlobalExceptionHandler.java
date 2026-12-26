@@ -14,6 +14,8 @@ import com.joe.dating.security.InvalidLoginException;
 import com.joe.dating.security.RateLimitExceededException;
 
 import javax.servlet.http.HttpServletRequest;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 @ControllerAdvice
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
@@ -45,6 +47,26 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler({InvalidLoginException.class})
     ResponseEntity invalidLogin(WebRequest request, Exception e) {
         return handleExceptionInternal(e, "Invalid login", new HttpHeaders(), HttpStatus.UNAUTHORIZED, request);
+    }
+
+    /**
+     * Phase 2 paywall: structured 402 the client can render as a
+     * contextual upgrade prompt and log as paywall_viewed with
+     * {@code reason} as the trigger. Shape is a client contract;
+     * see docs/PHASE-2.md.
+     */
+    @ExceptionHandler({PaywallException.class})
+    public ResponseEntity paywall(PaywallException e) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "PAYWALL");
+        body.put("reason", e.getDecision().getReason().name());
+        body.put("message", "Upgrade to continue messaging.");
+        body.put("recipientUserId", e.getRecipientUserId());
+        body.put("freeIntroLimit", e.getDecision().getFreeIntroLimit());
+        body.put("freeIntrosUsed", e.getDecision().getFreeIntrosUsed());
+        body.put("freeIntrosRemaining", e.getDecision().getFreeIntrosRemaining());
+        body.put("upgradePath", "/upgrade");
+        return new ResponseEntity(body, HttpStatus.PAYMENT_REQUIRED);
     }
 
     @ExceptionHandler({NiceTryException.class})
