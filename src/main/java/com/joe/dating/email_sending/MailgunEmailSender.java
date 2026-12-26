@@ -20,16 +20,25 @@ public class MailgunEmailSender implements EmailSender {
     private String from;
     private String apiKey;
     private final Boolean isEmailEnabled;
+    private final String replyTo;
+    private final String apiBaseUrl;
+    private final UnsubscribeTokenService unsubscribeTokens;
 
     public MailgunEmailSender(
             @Value("${email.mailgun.url}") String url,
             @Value("${email.mailgun.from}") String from,
             @Value("${email.mailgun.api-key}") String apiKey,
-            @Value("${email.sending-enabled}") Boolean isEmailEnabled) {
+            @Value("${email.sending-enabled}") Boolean isEmailEnabled,
+            @Value("${email.reply-to:info@uglyschmucks.com}") String replyTo,
+            @Value("${email.api-base-url:https://d2vsxmtba5ou2b.cloudfront.net}") String apiBaseUrl,
+            UnsubscribeTokenService unsubscribeTokens) {
         this.from = from;
         this.apiKey = apiKey;
         this.url = url;
         this.isEmailEnabled = isEmailEnabled;
+        this.replyTo = replyTo;
+        this.apiBaseUrl = apiBaseUrl;
+        this.unsubscribeTokens = unsubscribeTokens;
     }
 
     @Async
@@ -53,6 +62,15 @@ public class MailgunEmailSender implements EmailSender {
         params.add("to", email.getRecipientEmailAddress());
         params.add("subject", email.getSubject());
         params.add("html", email.getHtml());
+        params.add("text", email.getText());
+        params.add("h:Reply-To", replyTo);
+        params.add("o:tag", email.getClass().getSimpleName());
+        if (email.isAlert() && email.getRecipientUserId() != null) {
+            String unsub = apiBaseUrl + "/api/email/unsubscribe?userId=" + email.getRecipientUserId()
+                    + "&token=" + unsubscribeTokens.tokenFor(email.getRecipientUserId());
+            params.add("h:List-Unsubscribe", "<" + unsub + ">, <https://www.uglyschmucks.com/settings>");
+            params.add("h:List-Unsubscribe-Post", "List-Unsubscribe=One-Click");
+        }
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);

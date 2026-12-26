@@ -22,7 +22,7 @@ public class PasswordResetEmail extends Email {
 
     @Override
     public String getHtml() {
-        String link = "http://www.uglyschmucks.com/password-reset?requestId=" + requestId;
+        String link = "https://www.uglyschmucks.com/password-reset?requestId=" + requestId;
         StringBuilder sb = new StringBuilder();
         sb.append("You have requested a password reset. Please click on the following link to reset your password.");
         sb.append("<BR/>");

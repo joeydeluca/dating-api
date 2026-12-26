@@ -40,6 +40,8 @@ public class FavoriteAlertEmail extends Email {
     }
 
     @Override
+    boolean isAlert() { return true; }
+    Long getRecipientUserId() { return recipient.getId(); }
     boolean isSubscribed() {
         return recipient.getEmailSubscription() == null || recipient.getEmailSubscription().isSubscribedFavoritedMeAlert();
     }
