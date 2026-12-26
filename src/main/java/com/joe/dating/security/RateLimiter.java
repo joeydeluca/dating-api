@@ -15,6 +15,8 @@ import java.util.concurrent.ConcurrentHashMap;
  *   register:         5 attempts / hour per IP
  *   password-reset:   3 requests / hour per IP+email, 10 / hour per IP
  *   password-reset submit: 10 / hour per IP
+ *   report profile:  10 / hour per user
+ *   block user:     100 / hour per user
  *
  * Caveats: state is per-instance and resets on restart/deploy. That is fine
  * for the current single-instance Beanstalk setup; move to a shared store

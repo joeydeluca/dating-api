@@ -128,11 +128,11 @@ public class Profile {
     @Convert(converter = StringListConverter.class)
     @Column(name = "partner_eye_color")
     private List<String> partnerEyeColor;
-    @Column(name = "about_me")
+    @Column(name = "about_me", length = 4000)
     private String aboutMe;
-    @Column(name = "partner_description")
+    @Column(name = "partner_description", length = 4000)
     private String partnerDescription;
-    @Column(name = "perfect_date")
+    @Column(name = "perfect_date", length = 4000)
     private String perfectDate;
     @Column(name = "has_profile_photo")
     private String hasProfilePhoto;

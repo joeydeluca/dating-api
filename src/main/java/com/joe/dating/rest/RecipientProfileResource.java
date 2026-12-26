@@ -1,6 +1,9 @@
 package com.joe.dating.rest;
 
 import com.joe.dating.common.NiceTryException;
+import com.joe.dating.domain.block.BlockService;
+import com.joe.dating.domain.report.ReportReason;
+import com.joe.dating.domain.report.ReportService;
 import com.joe.dating.domain.favorite.Favorite;
 import com.joe.dating.domain.favorite.FavoriteRepository;
 import com.joe.dating.domain.flirt.Flirt;
@@ -15,6 +18,7 @@ import com.joe.dating.domain.user.UserService;
 import com.joe.dating.email_sending.*;
 import com.joe.dating.security.AuthContext;
 import com.joe.dating.security.AuthService;
+import com.joe.dating.security.RateLimiter;
 import freemarker.template.Configuration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +34,8 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Created by Joe Deluca on 11/21/2016.
@@ -49,8 +55,11 @@ public class RecipientProfileResource {
     private final ProfileViewRepository profileViewRepository;
     private final EmailSender emailSender;
     private final Configuration freemarkerConfiguration;
+    private final BlockService blockService;
+    private final ReportService reportService;
+    private final RateLimiter rateLimiter;
 
-    public RecipientProfileResource(RecipientProfileService recipientProfileService, AuthService authService, FlirtRepository flirtRepository, FavoriteRepository favoriteRepository, UserService userService, MessageRepository messageRepository, ProfileViewRepository profileViewRepository, EmailSender emailSender, Configuration freemarkerConfiguration) {
+    public RecipientProfileResource(RecipientProfileService recipientProfileService, AuthService authService, FlirtRepository flirtRepository, FavoriteRepository favoriteRepository, UserService userService, MessageRepository messageRepository, ProfileViewRepository profileViewRepository, EmailSender emailSender, Configuration freemarkerConfiguration, BlockService blockService, ReportService reportService, RateLimiter rateLimiter) {
         this.recipientProfileService = recipientProfileService;
         this.authService = authService;
         this.flirtRepository = flirtRepository;
@@ -60,6 +69,29 @@ public class RecipientProfileResource {
         this.profileViewRepository = profileViewRepository;
         this.emailSender = emailSender;
         this.freemarkerConfiguration = freemarkerConfiguration;
+        this.blockService = blockService;
+        this.reportService = reportService;
+        this.rateLimiter = rateLimiter;
+    }
+
+    /**
+     * Mutual invisibility: if either party blocked the other, the
+     * recipient behaves as if they do not exist (404, not 403, so the
+     * response never confirms a block). Viewing your own profile is
+     * unaffected.
+     */
+    private void assertNotBlocked(AuthContext authContext, Long recipientUserId) {
+        blockService.assertNotBlocked(authContext.getUserId(), recipientUserId);
+    }
+
+    private List<ProfileEvent> filterBlocked(Long userId, List<ProfileEvent> events) {
+        Set<Long> blockedIds = blockService.blockedEitherDirectionIds(userId);
+        if (blockedIds.isEmpty()) {
+            return events;
+        }
+        return events.stream()
+                .filter(event -> !blockedIds.contains(event.getUserId()))
+                .collect(Collectors.toList());
     }
 
     @GetMapping("/{recipientUserId}")
@@ -68,6 +100,8 @@ public class RecipientProfileResource {
             @RequestHeader(value = "authorization") String authToken) {
 
         AuthContext authContext = this.authService.verifyToken(authToken);
+
+        assertNotBlocked(authContext, recipientUserId);
 
         User user = userService.findOne(recipientUserId);
 
@@ -93,6 +127,8 @@ public class RecipientProfileResource {
         ZonedDateTime yesterday = today.minusDays(1);
 
         logger.info("Attempting to send Flirt; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
+
+        assertNotBlocked(authContext, recipientUserId);
 
         if(flirtRepository.getFlirtsForToday(authContext.getUserId(), recipientUserId, Date.from(yesterday.toInstant())) > 0) {
             logger.info("Flirt already sent for today; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
@@ -121,6 +157,8 @@ public class RecipientProfileResource {
         AuthContext authContext = this.authService.verifyToken(authToken);
 
         logger.info("Attempting to add Favorite; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
+
+        assertNotBlocked(authContext, recipientUserId);
 
         if(favoriteRepository.findByFromUserIdAndToUserId(authContext.getUserId(), recipientUserId) != null) {
             logger.info("Favorite already sent; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
@@ -170,7 +208,15 @@ public class RecipientProfileResource {
             @RequestHeader(value = "authorization") String authToken
     ) {
         AuthContext authContext = this.authService.verifyToken(authToken);
-        return ResponseEntity.ok(recipientProfileService.getMessages(authContext.getUserId()));
+        List<Message> messages = recipientProfileService.getMessages(authContext.getUserId());
+        Set<Long> blockedIds = blockService.blockedEitherDirectionIds(authContext.getUserId());
+        if (!blockedIds.isEmpty()) {
+            messages = messages.stream()
+                    .filter(message -> !blockedIds.contains(message.getFromUser().getId())
+                            && !blockedIds.contains(message.getToUser().getId()))
+                    .collect(Collectors.toList());
+        }
+        return ResponseEntity.ok(messages);
     }
 
     @PostMapping("/{recipientUserId}/message")
@@ -182,6 +228,8 @@ public class RecipientProfileResource {
         AuthContext authContext = this.authService.verifyToken(authToken);
 
         logger.info("Attempting to send message; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
+
+        assertNotBlocked(authContext, recipientUserId);
 
         if(!authContext.isPaid()) {
             logger.info("Unpaid member is trying to send message; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
@@ -245,7 +293,10 @@ public class RecipientProfileResource {
             @RequestHeader(value = "authorization") String authToken
     ) {
         AuthContext authContext = this.authService.verifyToken(authToken);
-        return ResponseEntity.ok(recipientProfileService.getFavorites(authContext.getUserId()));
+        FavoritesDto favorites = recipientProfileService.getFavorites(authContext.getUserId());
+        favorites.setMyFavorites(filterBlocked(authContext.getUserId(), favorites.getMyFavorites()));
+        favorites.setFavoritedMe(filterBlocked(authContext.getUserId(), favorites.getFavoritedMe()));
+        return ResponseEntity.ok(favorites);
     }
 
     @GetMapping("/flirts")
@@ -253,7 +304,8 @@ public class RecipientProfileResource {
             @RequestHeader(value = "authorization") String authToken
     ) {
         AuthContext authContext = this.authService.verifyToken(authToken);
-        return ResponseEntity.ok(recipientProfileService.getFlirts(authContext.getUserId()));
+        return ResponseEntity.ok(filterBlocked(authContext.getUserId(),
+                recipientProfileService.getFlirts(authContext.getUserId())));
     }
 
     @GetMapping("/profile-views")
@@ -261,24 +313,57 @@ public class RecipientProfileResource {
             @RequestHeader(value = "authorization") String authToken
     ) {
         AuthContext authContext = this.authService.verifyToken(authToken);
-        return ResponseEntity.ok(
-                recipientProfileService.getProfileViews(authContext.getUserId())
-        );
+        return ResponseEntity.ok(filterBlocked(authContext.getUserId(),
+                recipientProfileService.getProfileViews(authContext.getUserId())));
     }
 
+    /**
+     * Report with a reason. Stores the report and sends the support
+     * email. 201 for a new report; 200 with duplicate=true when the
+     * same reporter already reported this user for the same reason in
+     * the last 24 hours (no second row/email). Reporting is allowed
+     * even if either party has blocked the other.
+     */
+    @PostMapping("/{recipientUserId}/report-profile")
+    public ResponseEntity<ReportProfileResponse> reportProfile(
+            @RequestHeader(value = "authorization") String authToken,
+            @PathVariable("recipientUserId") Long recipientUserId,
+            @RequestBody(required = false) ReportProfileRequest request
+    ) {
+        AuthContext authContext = this.authService.verifyToken(authToken);
+        rateLimiter.check("report:" + authContext.getUserId(), 10, 60 * 60 * 1000L);
+
+        logger.info("Report profile; fromProfileId={}, toProfileId={}, reason={}",
+                authContext.getUserId(), recipientUserId,
+                request == null ? null : request.getReason());
+
+        ReportService.ReportResult result = reportService.report(
+                authContext.getUserId(), recipientUserId,
+                request == null ? null : request.getReason(),
+                request == null ? null : request.getDetails());
+
+        return ResponseEntity
+                .status(result.isDuplicate() ? HttpStatus.OK : HttpStatus.CREATED)
+                .body(new ReportProfileResponse(result.getReport(), result.isDuplicate()));
+    }
+
+    /**
+     * Legacy report endpoint used by the client currently in prod.
+     * Kept working: stores a reason=other report (deduped like POST)
+     * and sends the same support email as before.
+     */
     @GetMapping("/{recipientUserId}/report-profile")
-    public ResponseEntity<Void> reportProfile(
+    public ResponseEntity<Void> reportProfileLegacy(
             @RequestHeader(value = "authorization") String authToken,
             @PathVariable("recipientUserId") Long recipientUserId
     ) {
         AuthContext authContext = this.authService.verifyToken(authToken);
+        rateLimiter.check("report:" + authContext.getUserId(), 10, 60 * 60 * 1000L);
 
-        logger.info("Report profile; fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
+        logger.info("Report profile (legacy GET); fromProfileId={}, toProfileId={}", authContext.getUserId(), recipientUserId);
 
-        ContactDto contactDto = new ContactDto();
-        contactDto.setMessage("User "+authContext.getUserId()+" reported a bad profile: " + recipientUserId);
-        contactDto.setUserId(recipientUserId);
-        emailSender.sendEmail(new SupportEmail(contactDto));
+        reportService.report(authContext.getUserId(), recipientUserId,
+                ReportReason.OTHER, "Reported via legacy report-profile endpoint");
 
         return ResponseEntity.accepted().build();
     }
