@@ -1,6 +1,7 @@
 package com.joe.dating.domain.paypal;
 
 import com.joe.dating.config.CacheConfig;
+import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.payment.*;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
@@ -26,9 +27,11 @@ public class PayPalService {
     private final UserRepository userRepository;
     private final UserService userService;
     private final CacheConfig cacheConfig;
+    private final PaidEntitlementService paidEntitlementService;
     private final String expectedReceiverEmail;
 
     public PayPalService(IPNRepository ipnRepository, SubscriptionRepository subscriptionRepository, ProductPriceRepository productPriceRepository, UserRepository userRepository, UserService userService, CacheConfig cacheConfig,
+                         PaidEntitlementService paidEntitlementService,
                          @Value("${paypal.business-email:${paypal.business-name:}}") String expectedReceiverEmail) {
         this.ipnRepository = ipnRepository;
         this.subscriptionRepository = subscriptionRepository;
@@ -36,6 +39,7 @@ public class PayPalService {
         this.userRepository = userRepository;
         this.userService = userService;
         this.cacheConfig = cacheConfig;
+        this.paidEntitlementService = paidEntitlementService;
         this.expectedReceiverEmail = expectedReceiverEmail;
     }
 
@@ -46,23 +50,91 @@ public class PayPalService {
         TransactionType txnType = ipnPayment.getTransactionType();
         PaymentStatus status = ipnPayment.getPaymentStatus();
 
-        // Subscription ended/cancelled: paid access ends.
-        if (TransactionType.subscr_cancel.equals(txnType) || TransactionType.subscr_eot.equals(txnType)) {
-            setUserAsUnpaid(ipnPayment, String.valueOf(txnType));
+        // Every state-changing IPN must prove it was paid TO us, not
+        // just subscr_payment: the notify_url is public, so without
+        // this anyone could point their own PayPal subscription's
+        // IPNs at us with custom=<victimId> and unpay (cancel/refund)
+        // or free-pay (canceled reversal) arbitrary accounts. The
+        // postback in PaymentResource proves PayPal sent it; this
+        // proves it is about OUR merchant account.
+        boolean stateChanging = TransactionType.subscr_cancel.equals(txnType)
+                || TransactionType.subscr_eot.equals(txnType)
+                || PaymentStatus.Refunded.equals(status)
+                || PaymentStatus.Reversed.equals(status)
+                || PaymentStatus.Canceled_Reversal.equals(status)
+                || TransactionType.subscr_payment.equals(txnType);
+        if (stateChanging) {
+            validateReceiver(ipnPayment);
+        }
+
+        // Cancel (Joey, 2026-12-26): access continues until the end
+        // of the period already paid for. Do NOT flip is_paid while
+        // end_date (+grace) is still in the future --
+        // PaidEntitlementService enforces expiry at read time and
+        // lazily flips the flag then; subscr_eot flips it eagerly.
+        // If the period is already over (or no end_date is known, so
+        // there is no period to honour), unpay now.
+        if (TransactionType.subscr_cancel.equals(txnType)) {
+            User user = resolveUser(ipnPayment);
+            if (user != null && paidEntitlementService.isWithinPaidPeriod(user.getId())) {
+                logger.info("Subscription cancelled; access kept until period end. user={} endDate={} subscr_id={}",
+                        user.getId(), paidEntitlementService.latestSubscriptionEnd(user.getId()),
+                        ipnPayment.getSubscrId());
+            } else if (user != null) {
+                setUserAsUnpaid(user, ipnPayment, "subscr_cancel (period already ended)");
+            }
             return;
         }
-        // Refund / chargeback reversal: paid access ends.
+        // End of term: the paid period is over. Unpay -- unless a
+        // newer payment (resubscribe/renewal) has already pushed
+        // end_date into the future, in which case this eot is for
+        // the old subscription and must not cut the new period.
+        if (TransactionType.subscr_eot.equals(txnType)) {
+            User user = resolveUser(ipnPayment);
+            if (user != null && paidEntitlementService.isWithinPaidPeriod(user.getId())) {
+                logger.info("subscr_eot ignored: newer paid period still running. user={} endDate={} subscr_id={}",
+                        user.getId(), paidEntitlementService.latestSubscriptionEnd(user.getId()),
+                        ipnPayment.getSubscrId());
+            } else if (user != null) {
+                setUserAsUnpaid(user, ipnPayment, "subscr_eot");
+            }
+            return;
+        }
+        // Refund / chargeback reversal: money went back, access ends
+        // immediately even mid-period. No grace.
         if (PaymentStatus.Refunded.equals(status) || PaymentStatus.Reversed.equals(status)) {
-            setUserAsUnpaid(ipnPayment, "payment_status=" + status);
+            User user = resolveUser(ipnPayment);
+            if (user != null) {
+                setUserAsUnpaid(user, ipnPayment, "payment_status=" + status);
+            }
             return;
         }
-        // Reversal overturned in our favour: restore paid access.
+        // Reversal overturned in our favour: the money is ours again,
+        // so restore paid access -- but only for a period that has
+        // not already ended. Restoring after end_date would resurrect
+        // an expired membership (the entitlement check would reject
+        // it anyway; keep the flag honest too). Unknown end_date
+        // (legacy row) restores, matching the lenient read path.
         if (PaymentStatus.Canceled_Reversal.equals(status)) {
             User user = resolveUser(ipnPayment);
             if (user != null) {
-                setUserAsPaid(user);
-                this.cacheConfig.evictUserId(user.getId());
+                java.util.Date end = paidEntitlementService.latestSubscriptionEnd(user.getId());
+                if (end == null || paidEntitlementService.isWithinPaidPeriod(user.getId())) {
+                    setUserAsPaid(user);
+                    this.cacheConfig.evictUserId(user.getId());
+                } else {
+                    logger.info("Canceled reversal after period end; not restoring paid. user={} endDate={}",
+                            user.getId(), end);
+                }
             }
+            return;
+        }
+        // Failed renewal payment: PayPal retries; access continues
+        // through end_date + grace (PaidEntitlementService), then
+        // expires there or on subscr_eot. Loud log for dunning.
+        if (TransactionType.subscr_failed.equals(txnType)) {
+            logger.warn("PayPal subscription payment FAILED (will retry; grace applies). custom={} subscr_id={} txn_id={}",
+                    ipnPayment.getUserId(), ipnPayment.getSubscrId(), ipnPayment.getTxnId());
             return;
         }
 
@@ -75,11 +147,9 @@ public class PayPalService {
             return;
         }
 
-        validateReceiver(ipnPayment);
-
         User user = getUser(ipnPayment.getUserId());
         ProductPrice productPrice = getProductPrice(ipnPayment.getItemNumber());
-        validateAmountAndCurrency(ipnPayment, productPrice);
+        validateAmountAndCurrency(ipnPayment, productPrice, user);
 
         logger.info("executing: getSubscription");
         Subscription subscription = getSubscription(user, productPrice, ipnPayment.getSubscrId());
@@ -118,7 +188,7 @@ public class PayPalService {
         }
     }
 
-    private void validateAmountAndCurrency(IPNPayment ipnPayment, ProductPrice productPrice) {
+    private void validateAmountAndCurrency(IPNPayment ipnPayment, ProductPrice productPrice, User user) {
         String expectedCurrency = StringUtils.isEmpty(productPrice.getCurrency()) ? "USD" : productPrice.getCurrency();
         if (ipnPayment.getCurrency() == null || !expectedCurrency.equalsIgnoreCase(ipnPayment.getCurrency())) {
             logger.error("IPN currency mismatch: expected={} actual={} txn_id={}", expectedCurrency, ipnPayment.getCurrency(), ipnPayment.getTxnId());
@@ -128,10 +198,43 @@ public class PayPalService {
         // subscriptions sold at an older, higher price still credit, while a
         // crafted tiny payment for an expensive tier is rejected.
         Double gross = ipnPayment.getPaymentGross();
-        if (gross == null || productPrice.getPrice() == null || gross < productPrice.getPrice() - 0.01) {
-            logger.error("IPN amount too low: expected>={} actual={} txn_id={}", productPrice.getPrice(), gross, ipnPayment.getTxnId());
-            throw new IllegalArgumentException("IPN amount mismatch, txn_id=" + ipnPayment.getTxnId());
+        if (gross != null && productPrice.getPrice() != null && gross >= productPrice.getPrice() - 0.01) {
+            return;
         }
+        // Grandfathering (Phase 2 reprice): a renewal of a subscription
+        // that already exists and has paid before, at no less than it
+        // has historically paid, is accepted even if the product row
+        // now costs more. The primary defence is docs/phase-2-pricing.sql
+        // (insert new rows, disable old, never reprice in place, so
+        // renewals keep validating against their original row); this
+        // covers the in-place-reprice mistake. A first purchase has no
+        // prior transaction, so a crafted tiny payment still fails.
+        if (gross != null && isGrandfatheredRenewal(ipnPayment, user, gross)) {
+            logger.info("IPN grandfathered renewal accepted: amount={} currentPrice={} subscr_id={} txn_id={}",
+                    gross, productPrice.getPrice(), ipnPayment.getSubscrId(), ipnPayment.getTxnId());
+            return;
+        }
+        logger.error("IPN amount too low: expected>={} actual={} txn_id={}", productPrice.getPrice(), gross, ipnPayment.getTxnId());
+        throw new IllegalArgumentException("IPN amount mismatch, txn_id=" + ipnPayment.getTxnId());
+    }
+
+    private boolean isGrandfatheredRenewal(IPNPayment ipnPayment, User user, double gross) {
+        if (StringUtils.isEmpty(ipnPayment.getSubscrId()) || user == null) {
+            return false;
+        }
+        Subscription existing = subscriptionRepository.findByProcessorSubscriptionId(ipnPayment.getSubscrId());
+        if (existing == null || existing.getUser() == null
+                || !user.getId().equals(existing.getUser().getId())
+                || existing.getTransactions().isEmpty()) {
+            return false;
+        }
+        int historicalFloor = Integer.MAX_VALUE;
+        for (Transaction prior : existing.getTransactions()) {
+            historicalFloor = Math.min(historicalFloor, prior.getAmountPaid());
+        }
+        // amount_paid is an int column (19.99 was stored as 19), so
+        // allow $1 of truncation slack under the historical floor.
+        return gross >= historicalFloor - 1.00;
     }
 
     /** Resolve the user from custom=userId, falling back to the subscription id. */
@@ -153,11 +256,7 @@ public class PayPalService {
         return null;
     }
 
-    private void setUserAsUnpaid(IPNPayment ipnPayment, String reason) {
-        User user = resolveUser(ipnPayment);
-        if (user == null) {
-            return;
-        }
+    private void setUserAsUnpaid(User user, IPNPayment ipnPayment, String reason) {
         logger.info("Setting user as unpaid ({}). user: {} txn_id={}", reason, user.getId(), ipnPayment.getTxnId());
         user.setIsPaid(false);
         userRepository.save(user);
@@ -194,9 +293,20 @@ public class PayPalService {
             subscription = new Subscription();
             subscription.setUser(user);
             subscription.setStartDate(startDate);
+        }
+        // One row per user is reused across resubscribes: always
+        // record the CURRENT PayPal subscription id, or cancel/eot
+        // resolution and grandfathered-renewal lookup keep pointing
+        // at a dead subscription.
+        if (!StringUtils.isEmpty(processorSubscriptionId)) {
             subscription.setProcessorSubscriptionId(processorSubscriptionId);
         }
-        subscription.setEndDate(endDate);
+        // Never shorten a period already paid for (e.g. buying a
+        // 1-month plan while 6 months remain, or an early renewal):
+        // end_date only moves forward.
+        if (subscription.getEndDate() == null || endDate.after(subscription.getEndDate())) {
+            subscription.setEndDate(endDate);
+        }
 
         subscription = subscriptionRepository.save(subscription);
 

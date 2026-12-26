@@ -159,7 +159,7 @@ public class UserResource {
             @RequestHeader(value = "authorization") String authToken) {
         AuthContext authContext = this.authService.verifyToken(authToken);
         User user = userService.findOne(authContext.getUserId());
-        return ResponseEntity.ok(user.isPaid() ? "PAID" : "FREE");
+        return ResponseEntity.ok(userService.isPaidEntitled(user) ? "PAID" : "FREE");
     }
 
     @GetMapping("/subscription")

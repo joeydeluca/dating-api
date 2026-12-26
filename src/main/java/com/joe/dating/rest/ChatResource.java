@@ -37,7 +37,9 @@ public class ChatResource {
         AuthContext authContext = this.authService.verifyToken(authToken);
 
         // Generate Frend JWT
-        String frendAIJWT = jwtService.createFrendAIJwt(authContext.getUserId(), authContext.getUsername(), authContext.isPaid(), authContext.getGender(), authContext.getGenderSeeking());
+        // Paid claim from DB entitlement, not the stale JWT claim.
+        boolean paid = userService.isPaidEntitled(userService.findOne(authContext.getUserId()));
+        String frendAIJWT = jwtService.createFrendAIJwt(authContext.getUserId(), authContext.getUsername(), paid, authContext.getGender(), authContext.getGenderSeeking());
 
         return ResponseEntity.ok(frendAIJWT);
     }
