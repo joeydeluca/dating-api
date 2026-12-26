@@ -18,6 +18,19 @@ public abstract class Email {
     abstract String getHtml();
     abstract boolean isSubscribed();
     abstract String getTemplateName();
+    /** Alert/notification mail gets List-Unsubscribe; transactional (reset/support) does not. */
+    boolean isAlert() { return false; }
+    Long getRecipientUserId() { return null; }
+    String getText() {
+        String html = getHtml();
+        String text = html.replaceAll("(?is)<style.*?</style>", " ")
+            .replaceAll("(?i)<br\\s*/?>", "\n")
+            .replaceAll("(?i)</(p|div|tr|h[1-6])>", "\n")
+            .replaceAll("<[^>]+>", " ")
+            .replace("&nbsp;", " ").replace("&amp;", "&")
+            .replaceAll("[ \t]+", " ").replaceAll("\\n\\s*\\n+", "\n\n").trim();
+        return text;
+    }
 
     protected String getHtml(Map<String, Object> params) {
         try {

@@ -40,6 +40,8 @@ public class FlirtAlertEmail extends Email {
     }
 
     @Override
+    boolean isAlert() { return true; }
+    Long getRecipientUserId() { return recipient.getId(); }
     boolean isSubscribed() {
         return recipient.getEmailSubscription() == null || recipient.getEmailSubscription().isSubscribedNewFlirtAlert();
     }
