@@ -253,7 +253,7 @@ public class RecipientProfileResource {
         // Free: 1 intro total + first reply per inbound conversation;
         // continuing a conversation is paid. See docs/PHASE-2.md.
         PaywallDecision decision = paywallService.checkSend(
-                authContext.getUserId(), recipientUserId, user.isPaid());
+                authContext.getUserId(), recipientUserId, userService.isPaidEntitled(user));
         if (!decision.isAllowed()) {
             logger.info("Paywall blocked send; fromProfileId={}, toProfileId={}, reason={}",
                     authContext.getUserId(), recipientUserId, decision.getReason());
@@ -322,7 +322,7 @@ public class RecipientProfileResource {
             @RequestHeader(value = "authorization") String authToken) {
         AuthContext authContext = this.authService.verifyToken(authToken);
         User user = userService.findOne(authContext.getUserId());
-        return ResponseEntity.ok(EntitlementDto.account(user.isPaid(), paywallService.isEnabled(),
+        return ResponseEntity.ok(EntitlementDto.account(userService.isPaidEntitled(user), paywallService.isEnabled(),
                 paywallService.getFreeIntroLimit(), paywallService.freeIntrosUsed(authContext.getUserId())));
     }
 
@@ -338,10 +338,11 @@ public class RecipientProfileResource {
         AuthContext authContext = this.authService.verifyToken(authToken);
         assertNotBlocked(authContext, recipientUserId);
         User user = userService.findOne(authContext.getUserId());
+        boolean paid = userService.isPaidEntitled(user);
         PaywallDecision decision = paywallService.checkSend(
-                authContext.getUserId(), recipientUserId, user.isPaid());
+                authContext.getUserId(), recipientUserId, paid);
         return ResponseEntity.ok(EntitlementDto.forRecipient(
-                user.isPaid(), paywallService.isEnabled(), recipientUserId, decision));
+                paid, paywallService.isEnabled(), recipientUserId, decision));
     }
 
     @GetMapping("/favorites")

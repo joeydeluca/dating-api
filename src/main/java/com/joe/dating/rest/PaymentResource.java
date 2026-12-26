@@ -38,14 +38,12 @@ public class PaymentResource {
     private final ProductPriceRepository productPriceRepository;
     private final PayPalProperties payPalProperties;
     private final Phase2Pricing phase2Pricing;
-    private final boolean stripeEnabled;
 
     public PaymentResource(PayPalService payPalService,
                            AuthService authService,
                            ProductPriceRepository productPriceRepository,
                            PayPalProperties payPalProperties,
                            Phase2Pricing phase2Pricing,
-                           @Value("${STRIPE_ENABLED:${stripe.enabled:false}}") boolean stripeEnabled,
                            @Value("${paypal.verify-url}") String paypalVerifyUrl,
                            @Value("${paypal.enable-ipn-verification}") boolean enablePaypalIpnVerification) {
         this.payPalService = payPalService;
@@ -53,7 +51,6 @@ public class PaymentResource {
         this.productPriceRepository = productPriceRepository;
         this.payPalProperties = payPalProperties;
         this.phase2Pricing = phase2Pricing;
-        this.stripeEnabled = stripeEnabled;
         this.paypalVerifyUrl = paypalVerifyUrl;
         this.enablePaypalIpnVerification = enablePaypalIpnVerification;
     }
@@ -142,7 +139,6 @@ public class PaymentResource {
         }
         paymentPageData.setProductPrices(enabledPrices);
         paymentPageData.setPhase2PricingEnabled(phase2Pricing.isEnabled());
-        paymentPageData.setStripeEnabled(stripeEnabled);
         paymentPageData.setPaypalBusinessName(payPalProperties.getPaypalBusinessName());
         paymentPageData.setPaypalCancelUrl(payPalProperties.getPaypalCancelUrl());
         paymentPageData.setPaypalNotifyUrl(payPalProperties.getPaypalNotifyUrl());

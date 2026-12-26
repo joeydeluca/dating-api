@@ -52,7 +52,7 @@ public class AuthResource {
         return ResponseEntity.ok(
                 authService.createAuthContext(
                         user.getId(),
-                        user.isPaid(),
+                        userService.isPaidEntitled(user),
                         user.getUsername(),
                         user.getCompletionStatus(),
                         user.getSiteId(),

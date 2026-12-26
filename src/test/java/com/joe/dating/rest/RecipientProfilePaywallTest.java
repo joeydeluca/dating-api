@@ -54,6 +54,9 @@ public class RecipientProfilePaywallTest {
 
         userService = mock(UserService.class);
         when(userService.findOne(1L)).thenReturn(sender);
+        // Entitlement follows the DB flag unless a test overrides it
+        // (expired period: flag Y, entitled false).
+        when(userService.isPaidEntitled(sender)).thenAnswer(inv -> sender.isPaid());
         when(userService.findOne(2L)).thenReturn(recipient);
 
         messageRepository = mock(MessageRepository.class);

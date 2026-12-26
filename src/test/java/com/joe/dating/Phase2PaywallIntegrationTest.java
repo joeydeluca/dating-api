@@ -5,7 +5,7 @@ import com.joe.dating.domain.entitlement.PaywallService;
 import com.joe.dating.domain.message.Message;
 import com.joe.dating.domain.message.MessageRepository;
 import com.joe.dating.domain.payment.Phase2Pricing;
-import com.joe.dating.domain.payment.stripe.StripeCheckoutService;
+import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
 import org.junit.Test;
@@ -38,7 +38,7 @@ public class Phase2PaywallIntegrationTest {
     @Autowired
     private Phase2Pricing phase2Pricing;
     @Autowired
-    private StripeCheckoutService stripeCheckoutService;
+    private PaidEntitlementService paidEntitlementService;
 
     private User createUser(String suffix) {
         User user = new User();
@@ -59,12 +59,11 @@ public class Phase2PaywallIntegrationTest {
     }
 
     @Test
-    public void flagsDefaultOff_pricingAndStripe_paywallOn() {
+    public void flagsDefaultOff_pricing_paywallOn() {
         assertTrue(paywallService.isEnabled());
         assertEquals(1, paywallService.getFreeIntroLimit());
         assertFalse(phase2Pricing.isEnabled());
-        assertFalse(stripeCheckoutService.isEnabled());
-        assertFalse(stripeCheckoutService.isCheckoutConfigured());
+        assertEquals(5, paidEntitlementService.getGraceDays());
     }
 
     @Test

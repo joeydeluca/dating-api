@@ -2,6 +2,7 @@ package com.joe.dating.security;
 
 import com.auth0.jwt.exceptions.JWTVerificationException;
 import com.auth0.jwt.interfaces.DecodedJWT;
+import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
 import com.joe.dating.domain.user.UserService;
@@ -17,11 +18,14 @@ public class AuthService {
     private final JwtService jwtService;
     private final UserRepository userRepository;
     private final PasswordService passwordService;
+    private final PaidEntitlementService paidEntitlementService;
 
-    public AuthService(JwtService jwtService, UserRepository userRepository, PasswordService passwordService) {
+    public AuthService(JwtService jwtService, UserRepository userRepository, PasswordService passwordService,
+                       PaidEntitlementService paidEntitlementService) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
         this.passwordService = passwordService;
+        this.paidEntitlementService = paidEntitlementService;
     }
 
     public AuthContext createAuthContext(String email, String rawPassword) {
@@ -43,7 +47,9 @@ public class AuthService {
 
         return createAuthContext(
                 user.getId(),
-                user.isPaid(),
+                // Entitlement, not the raw flag: an expired period
+                // must not mint a fresh 30-day paid JWT claim.
+                paidEntitlementService.isPaidEntitled(user),
                 user.getUsername(),
                 user.getCompletionStatus(),
                 user.getSiteId(),

@@ -18,11 +18,13 @@ import java.util.List;
  * for the SQL seed and for the sanity check in PaymentResource.
  *
  * PHASE2_PRICING_ENABLED defaults to false and changes nothing on its
- * own. Go-live order: (1) apply docs/phase-2-pricing.sql, which
- * inserts the new rows and disables (never reprices/deletes) the old
- * ones so existing PayPal subscriptions keep renewing against their
- * original row; (2) set PHASE2_PRICING_ENABLED=true; (3) verify
- * /api/payment/request. Rollback is the reverse SQL in that file.
+ * own. Go-live order (docs/PHASE-2.md): snapshot, seed the new rows
+ * DISABLED (PHASE2_PRICING_SEED_ENABLED), verify, flip in one
+ * statement (PHASE2_PRICING_FLIP_ENABLED; old rows disabled, never
+ * repriced/deleted, so existing PayPal subscriptions keep renewing
+ * against their original row), set PHASE2_PRICING_ENABLED=true,
+ * verify /api/payment/request. Manual SQL equivalent and rollback
+ * are in docs/phase-2-pricing.sql.
  */
 @Component
 public class Phase2Pricing {
@@ -54,22 +56,28 @@ public class Phase2Pricing {
     }
 
     /**
-     * Exact Phase 2 prices (USD). Entry stays ~$19 to protect the
-     * conversion the landing page already advertises; the raise is on
-     * the longer plans, which were priced at $9.67/mo (3mo) and
-     * $6.50/mo (6mo) vs a direct competitor at ~$21/mo effective.
-     *   1mo $19.99 | 3mo $49.99 ($16.66/mo) | 6mo $79.99 ($13.33/mo,
-     *   featured) | 12mo $99.99 ($8.33/mo anchor).
+     * Exact Phase 2 prices (USD), approved by Joey 2026-12-26.
+     *   1mo $19.99 | 3mo $49.99 ($16.66/mo, featured / "Most
+     *   popular", matching the client) | 6mo $79.99 ($13.33/mo) |
+     *   12mo $99.99 ($8.33/mo anchor / "Best value").
      * positionWeight sorts descending in the client, so weights give
      * 1 / 3 / 6 / 12 month display order.
+     *
+     * durationDays is calendar-safe, NOT 30/90/180/360: PayPal
+     * charges every p3 calendar months (p3 = durationDays/30, so
+     * 31/92/184/366 still yields 1/3/6/12), while subscription
+     * end_date = payment date + durationDays. 360 days for a
+     * 12-month plan would expire access 5-6 days before the annual
+     * renewal charge; 366 covers a leap year. Same logic: 31/92/184
+     * are the longest possible 1/3/6 calendar-month spans.
      */
     public static final List<CatalogEntry> CATALOG;
     static {
         List<CatalogEntry> entries = new ArrayList<>();
-        entries.add(new CatalogEntry("1 Month", 19.99, "USD", 30, 4, false));
-        entries.add(new CatalogEntry("3 Months", 49.99, "USD", 90, 3, false));
-        entries.add(new CatalogEntry("6 Months", 79.99, "USD", 180, 2, true));
-        entries.add(new CatalogEntry("12 Months", 99.99, "USD", 360, 1, false));
+        entries.add(new CatalogEntry("1 Month", 19.99, "USD", 31, 4, false));
+        entries.add(new CatalogEntry("3 Months", 49.99, "USD", 92, 3, true));
+        entries.add(new CatalogEntry("6 Months", 79.99, "USD", 184, 2, false));
+        entries.add(new CatalogEntry("12 Months", 99.99, "USD", 366, 1, false));
         CATALOG = Collections.unmodifiableList(entries);
     }
 
@@ -87,8 +95,16 @@ public class Phase2Pricing {
         return CATALOG;
     }
 
-    /** True when an enabled DB row exists for every catalog entry. */
+    /**
+     * True when the enabled DB rows are EXACTLY the catalog: every
+     * entry present and nothing else enabled. A leftover enabled old
+     * row would be served (and sold) alongside the new prices, so
+     * "contains the catalog" is not good enough.
+     */
     public boolean matchesEnabledRows(List<ProductPrice> enabledRows) {
+        if (enabledRows == null || enabledRows.size() != CATALOG.size()) {
+            return false;
+        }
         for (CatalogEntry entry : CATALOG) {
             boolean found = false;
             for (ProductPrice row : enabledRows) {

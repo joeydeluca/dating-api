@@ -1,5 +1,6 @@
 package com.joe.dating.domain.user;
 
+import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.payment.Subscription;
 import com.joe.dating.domain.payment.SubscriptionRepository;
 import com.joe.dating.domain.user.models.CompletionStatus;
@@ -46,6 +47,7 @@ public class UserService {
     private AuthService authService;
     private PasswordService passwordService;
     private final SubscriptionRepository subscriptionRepository;
+    private final PaidEntitlementService paidEntitlementService;
     private boolean enableEmailVerification;
 
     public UserService(
@@ -54,6 +56,7 @@ public class UserService {
             AuthService authService,
             PasswordService passwordService,
             SubscriptionRepository subscriptionRepository,
+            PaidEntitlementService paidEntitlementService,
             @Value("${email.validation.enable}") boolean enableEmailVerification
     ) {
         this.userRepository = userRepository;
@@ -62,6 +65,7 @@ public class UserService {
         this.passwordService = passwordService;
         this.enableEmailVerification = enableEmailVerification;
         this.subscriptionRepository = subscriptionRepository;
+        this.paidEntitlementService = paidEntitlementService;
     }
 
     @Cacheable(cacheNames = USER_BY_ID_CACHE, key = "#id")
@@ -288,6 +292,17 @@ public class UserService {
     @CacheEvict(cacheNames = USER_BY_ID_CACHE, key = "#user.id")
     public User save(User user) {
         return userRepository.save(user);
+    }
+
+    /**
+     * Paid right now: is_paid flag AND subscription period (plus
+     * grace) not expired. See PaidEntitlementService. Every
+     * entitlement decision must use this, never user.isPaid() alone
+     * (a cancelled member keeps is_paid='Y' until period end, and
+     * the flag alone would then keep them paid forever).
+     */
+    public boolean isPaidEntitled(User user) {
+        return paidEntitlementService.isPaidEntitled(user);
     }
 
     public Subscription getSubscription(Long userId) {
