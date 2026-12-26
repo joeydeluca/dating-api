@@ -3,6 +3,7 @@ package com.joe.dating.domain.photo;
 import com.joe.dating.cloud.CloudStorage;
 import com.joe.dating.cloud.RekognitionService;
 import com.joe.dating.common.NiceTryException;
+import com.joe.dating.domain.validaiton.ValidationException;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserService;
 import org.imgscalr.Scalr;
@@ -42,8 +43,27 @@ public class PhotoService {
     }
 
     public Photo createPhoto(Long profileId, MultipartFile file) throws IOException {
-        BufferedImage originalImage = ImageIO.read(file.getInputStream());
-        BufferedImage largeImage = Scalr.resize(originalImage, Scalr.Method.ULTRA_QUALITY,  Scalr.Mode.AUTOMATIC, PHOTO_LARGE_WIDTH);
+        // Phone-camera photos can be 4000px+/several MB; client now
+        // downscales before upload, but never trust that. Log size/dims
+        // (no filename/PII) so prod failures are diagnosable, validate
+        // decodability, and use a lower-memory resize than ULTRA_QUALITY
+        // (single t2.micro: full-size decode + ultra resize can OOM).
+        BufferedImage originalImage;
+        try {
+            originalImage = ImageIO.read(file.getInputStream());
+        } catch (Exception e) {
+            logger.error("createPhoto: could not decode uploaded image. sizeBytes=" + file.getSize(), e);
+            throw new ValidationException("file", "That photo could not be read. Please try a JPEG or PNG photo.");
+        }
+        if (originalImage == null) {
+            logger.error("createPhoto: unsupported image format. sizeBytes=" + file.getSize()
+                    + " contentType=" + file.getContentType());
+            throw new ValidationException("file", "That photo format is not supported. Please try a JPEG or PNG photo.");
+        }
+        logger.info("createPhoto: sizeBytes=" + file.getSize()
+                + " width=" + originalImage.getWidth() + " height=" + originalImage.getHeight());
+        BufferedImage largeImage = Scalr.resize(originalImage, Scalr.Method.QUALITY,  Scalr.Mode.AUTOMATIC, PHOTO_LARGE_WIDTH);
+        originalImage.flush();
 
         Photo photo = new Photo();
         photo.setProfileId(profileId);
@@ -74,6 +94,7 @@ public class PhotoService {
             } catch (Exception deleteException) {
                 logger.error("Error deleting photo row after failed createPhoto. photoId=" + photo.getId(), deleteException);
             }
+            logger.error("createPhoto failed after upload/moderation. filename=" + s3filename, e);
             throw e;
         }
     }
@@ -90,7 +111,7 @@ public class PhotoService {
         BufferedImage largeImage = ImageIO.read(largePhotoUrl);
 
         BufferedImage largeCroppedImage = Scalr.crop(largeImage, x, y, width, height);
-        BufferedImage mediumBufferedImage = Scalr.resize(largeCroppedImage, Scalr.Method.ULTRA_QUALITY,  Scalr.Mode.AUTOMATIC, PHOTO_MEDIUM_WIDTH, PHOTO_MEDIUM_HEIGHT);
+        BufferedImage mediumBufferedImage = Scalr.resize(largeCroppedImage, Scalr.Method.QUALITY,  Scalr.Mode.AUTOMATIC, PHOTO_MEDIUM_WIDTH, PHOTO_MEDIUM_HEIGHT);
 
         cloudStorage.uploadImage(getInputStream(mediumBufferedImage), getMediumPhotoFilename(photoId));
         photo.setMediumFilename(getMediumPhotoFilename(photoId));

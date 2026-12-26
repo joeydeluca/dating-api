@@ -3,6 +3,7 @@ package com.joe.dating.domain.photo;
 import com.joe.dating.cloud.CloudStorage;
 import com.joe.dating.cloud.RekognitionService;
 import com.joe.dating.common.NiceTryException;
+import com.joe.dating.domain.validaiton.ValidationException;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserService;
 import com.joe.dating.domain.user.models.Profile;
@@ -18,6 +19,7 @@ import java.io.InputStream;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.Matchers.any;
 import static org.mockito.Matchers.eq;
@@ -160,5 +162,43 @@ public class PhotoServiceTest {
         verify(photoRepository).delete(photo);
         verify(userService, never()).findOne(any(Long.class));
         verify(userService, never()).save(any(User.class));
+    }
+
+    @Test(expected = ValidationException.class)
+    public void createPhoto_unsupportedFormat_rejectedWithFriendlyError() throws Exception {
+        MultipartFile file = mock(MultipartFile.class);
+        when(file.getInputStream()).thenReturn(new ByteArrayInputStream("not an image".getBytes("UTF-8")));
+        when(file.getSize()).thenReturn(12L);
+        when(file.getContentType()).thenReturn("image/heic");
+        service.createPhoto(1L, file);
+    }
+
+    @Test
+    public void createPhoto_largeCameraImage_resizesAndUploads() throws Exception {
+        // 4080x3072 ~ Pixel camera dimensions; must not OOM/fail and
+        // uploaded large image must be 500px wide.
+        BufferedImage image = new BufferedImage(4080, 3072, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream os = new ByteArrayOutputStream();
+        ImageIO.write(image, "jpg", os);
+        final byte[] bytes = os.toByteArray();
+        MultipartFile file = mock(MultipartFile.class);
+        when(file.getInputStream()).thenReturn(new ByteArrayInputStream(bytes));
+        when(file.getSize()).thenReturn((long) bytes.length);
+        Photo photo = savedPhoto();
+        final ByteArrayOutputStream uploaded = new ByteArrayOutputStream();
+        org.mockito.Mockito.doAnswer(invocation -> {
+            InputStream in = (InputStream) invocation.getArguments()[0];
+            byte[] buf = new byte[8192]; int n;
+            while ((n = in.read(buf)) > 0) { uploaded.write(buf, 0, n); }
+            return null;
+        }).when(cloudStorage).uploadImage(any(InputStream.class), eq("42_large.jpg"));
+
+        Photo result = service.createPhoto(1L, file);
+
+        assertEquals(photo, result);
+        BufferedImage large = ImageIO.read(new ByteArrayInputStream(uploaded.toByteArray()));
+        assertEquals(500, large.getWidth());
+        assertTrue(uploaded.size() < bytes.length);
+        verify(rekognitionService).executeImageModeration("42_large.jpg");
     }
 }

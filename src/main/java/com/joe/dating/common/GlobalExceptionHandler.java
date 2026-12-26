@@ -20,8 +20,19 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler({MultipartException.class,FileUploadBase.FileSizeLimitExceededException.class,java.lang.IllegalStateException.class})
     ResponseEntity handleFileException(HttpServletRequest request, Throwable e) {
-        if(e.getCause() instanceof IllegalStateException && e.getCause().getCause().getClass().getSimpleName().equals(FileUploadBase.SizeLimitExceededException.class.getSimpleName())) {
-            return new ResponseEntity(HttpStatus.PAYLOAD_TOO_LARGE);
+        // Oversize / malformed multipart (e.g. full-size camera photo)
+        // must be a friendly 413/400, not an opaque 500 "Server error".
+        Throwable cause = e;
+        while (cause != null) {
+            String name = cause.getClass().getSimpleName();
+            if (name.equals(FileUploadBase.SizeLimitExceededException.class.getSimpleName())
+                    || name.equals(FileUploadBase.FileSizeLimitExceededException.class.getSimpleName())) {
+                return new ResponseEntity("Photo is too large. Please try a smaller photo.", HttpStatus.PAYLOAD_TOO_LARGE);
+            }
+            cause = cause.getCause();
+        }
+        if (e instanceof MultipartException) {
+            return new ResponseEntity("Photo upload could not be read. Please try again.", HttpStatus.BAD_REQUEST);
         }
         throw new RuntimeException(e);
     }
