@@ -1,11 +1,26 @@
 -- Ugly Schmucks Phase 1 (onboarding / block / report) migration.
 --
 -- Prod runs spring.jpa.hibernate.ddl-auto=none (application-prod.properties),
--- so Hibernate will NOT create these tables/column. Run this against the
--- prod RDS database BEFORE deploying the phase-1-onboarding API build:
--- the new code queries blocks/profile_reports and users.email_verified
--- on ordinary requests (search, profile view), so deploying first would
--- break those endpoints until the DDL lands. Snapshot RDS first.
+-- so Hibernate will NOT create these tables/column. The new code queries
+-- blocks/profile_reports and users.email_verified on ordinary requests
+-- (search, profile view), so the DDL must land before/with the API build.
+--
+-- CHOSEN ROUTE (2026-12-25): gated startup migration in the API itself
+-- (Phase1MigrationRunner), using the app's existing DB connection, so no
+-- prod DB credentials need to be handled outside Beanstalk. Sequence:
+--   1. RDS snapshot (confirm completed) -- GATE, do not proceed without it.
+--   2. Set Beanstalk env var PHASE1_MIGRATION_ENABLED=true on
+--      DatingApiPrd-env3 (config update restarts old code; runner is not
+--      in old code, so this alone changes nothing).
+--   3. Merge/deploy phase-1-onboarding API. On startup, before serving
+--      traffic, the runner applies the DDL below idempotently
+--      (information_schema checks; backfill only if the column was newly
+--      added by that run) and fails startup on any error.
+--   4. Verify API health + logs ("Phase1MigrationRunner complete").
+--   5. Set PHASE1_MIGRATION_ENABLED=false (or remove it).
+--   6. Merge/deploy client.
+-- This file remains the exact DDL reference and the manual fallback
+-- (RDS Query Editor / bastion) if the runner route is abandoned.
 -- All changes are additive. The new email_verified column defaults to
 -- 'N' for NEW registrations (the API sets 'Y' only after the registration
 -- deliverability check passes), and existing rows are backfilled to 'Y':
