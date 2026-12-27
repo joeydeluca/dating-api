@@ -77,6 +77,26 @@ public class User extends DatingEntity {
     @Transient
     private Boolean agreeToTerms;
 
+    /** Signup marketing opt-in (unchecked checkbox); not persisted directly. */
+    @Transient
+    private Boolean marketingOptIn;
+
+    // Express marketing consent (win-back/lifecycle). Default 'none';
+    // historical users are NEVER backfilled -- no express-consent evidence
+    // exists for them. Only an explicit opt-in sets 'opted_in'.
+    @Column(name = "marketing_consent_status")
+    private String marketingConsentStatus;
+    @JsonIgnore
+    @Column(name = "marketing_consent_at")
+    @Temporal(TemporalType.TIMESTAMP)
+    private Date marketingConsentAt;
+    @JsonIgnore
+    @Column(name = "marketing_consent_source")
+    private String marketingConsentSource;
+    @JsonIgnore
+    @Column(name = "marketing_consent_wording")
+    private String marketingConsentWording;
+
     @Embedded
     private Profile profile;
 
@@ -97,6 +117,7 @@ public class User extends DatingEntity {
         setIsDeleted(false);
         setIsPaid(false);
         setSiteId(3);
+        if (marketingConsentStatus == null) marketingConsentStatus = "none";
     }
 
     public String getEmail() {
@@ -221,6 +242,23 @@ public class User extends DatingEntity {
     public void setAgreeToTerms(Boolean agreeToTerms) {
         this.agreeToTerms = agreeToTerms;
     }
+
+    @JsonIgnore
+    public Boolean getMarketingOptIn() { return marketingOptIn; }
+    @JsonProperty("marketingOptIn")
+    public void setMarketingOptIn(Boolean marketingOptIn) { this.marketingOptIn = marketingOptIn; }
+
+    public String getMarketingConsentStatus() {
+        return marketingConsentStatus == null ? "none" : marketingConsentStatus;
+    }
+    @JsonIgnore
+    public void setMarketingConsentStatus(String s) { this.marketingConsentStatus = s; }
+    public Date getMarketingConsentAt() { return marketingConsentAt; }
+    public void setMarketingConsentAt(Date d) { this.marketingConsentAt = d; }
+    public String getMarketingConsentSource() { return marketingConsentSource; }
+    public void setMarketingConsentSource(String s) { this.marketingConsentSource = s; }
+    public String getMarketingConsentWording() { return marketingConsentWording; }
+    public void setMarketingConsentWording(String s) { this.marketingConsentWording = s; }
 
     public Profile getProfile() {
         return profile;
