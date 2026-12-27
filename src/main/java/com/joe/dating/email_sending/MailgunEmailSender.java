@@ -65,6 +65,10 @@ public class MailgunEmailSender implements EmailSender {
         params.add("text", email.getText());
         params.add("h:Reply-To", replyTo);
         params.add("o:tag", email.getClass().getSimpleName());
+        // Legacy Mailgun plan has no HTTPS click tracking: rewritten links are
+        // http://email.mg.uglyschmucks.com/... and browsers flag them insecure.
+        // Keep links direct (https) until HTTPS tracking is available.
+        params.add("o:tracking-clicks", "no");
         if (email.isAlert() && email.getRecipientUserId() != null) {
             String unsub = apiBaseUrl + "/api/email/unsubscribe?userId=" + email.getRecipientUserId()
                     + "&token=" + unsubscribeTokens.tokenFor(email.getRecipientUserId());
