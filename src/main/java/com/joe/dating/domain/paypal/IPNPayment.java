@@ -31,6 +31,8 @@ public class IPNPayment {
     private String currency;
     private String txnId;
     private String receiverEmail;
+    private String rawItemNumber;
+    private String rawCustom;
 
     public IPNPayment(Map<String, String> params) {
         try {
@@ -53,6 +55,8 @@ public class IPNPayment {
         userId = parseLong(params.get(PAYPAL_CUSTOM));
         paymentGross = parseDouble(params.containsKey(PAYPAL_PAYMENT_GROSS) ? params.get(PAYPAL_PAYMENT_GROSS) : params.get(PAYPAL_MC_GROSS));
         txnId = params.get(PAYPAL_TXN_ID);
+        rawItemNumber = params.get(PAYPAL_ITEM_NUMBER);
+        rawCustom = params.get(PAYPAL_CUSTOM);
         receiverEmail = !StringUtils.isEmpty(params.get(PAYPAL_RECEIVER_EMAIL))
                 ? params.get(PAYPAL_RECEIVER_EMAIL) : params.get(PAYPAL_BUSINESS);
     }
@@ -89,6 +93,8 @@ public class IPNPayment {
         return txnId;
     }
 
+    public String getRawItemNumber(){return rawItemNumber;}
+    public String getRawCustom(){return rawCustom;}
     public String getReceiverEmail() {
         return receiverEmail;
     }

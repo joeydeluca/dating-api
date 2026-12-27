@@ -3,6 +3,7 @@ package com.joe.dating.domain.paypal;
 import com.joe.dating.config.CacheConfig;
 import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.payment.*;
+import com.joe.dating.domain.profilefix.ProfileFixOrderService;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
 import com.joe.dating.domain.user.UserService;
@@ -29,9 +30,11 @@ public class PayPalService {
     private final CacheConfig cacheConfig;
     private final PaidEntitlementService paidEntitlementService;
     private final String expectedReceiverEmail;
+    private final ProfileFixOrderService profileFixOrders;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public PayPalService(IPNRepository ipnRepository, SubscriptionRepository subscriptionRepository, ProductPriceRepository productPriceRepository, UserRepository userRepository, UserService userService, CacheConfig cacheConfig,
-                         PaidEntitlementService paidEntitlementService,
+                         PaidEntitlementService paidEntitlementService, ProfileFixOrderService profileFixOrders,
                          @Value("${paypal.business-email:${paypal.business-name:}}") String expectedReceiverEmail) {
         this.ipnRepository = ipnRepository;
         this.subscriptionRepository = subscriptionRepository;
@@ -41,6 +44,12 @@ public class PayPalService {
         this.cacheConfig = cacheConfig;
         this.paidEntitlementService = paidEntitlementService;
         this.expectedReceiverEmail = expectedReceiverEmail;
+        this.profileFixOrders = profileFixOrders;
+    }
+    // Test/legacy constructor: no profile-fix orders wired.
+    public PayPalService(IPNRepository a, SubscriptionRepository b, ProductPriceRepository c, UserRepository d, UserService e, CacheConfig f,
+                         PaidEntitlementService g, String expectedReceiverEmail) {
+        this(a,b,c,d,e,f,g,null,expectedReceiverEmail);
     }
 
     public void processIPN(String rawIPN, Map<String, String> paypalParams) {
@@ -62,11 +71,22 @@ public class PayPalService {
                 || PaymentStatus.Refunded.equals(status)
                 || PaymentStatus.Reversed.equals(status)
                 || PaymentStatus.Canceled_Reversal.equals(status)
-                || TransactionType.subscr_payment.equals(txnType);
+                || TransactionType.subscr_payment.equals(txnType)
+                || TransactionType.web_accept.equals(txnType);
         if (stateChanging) {
             validateReceiver(ipnPayment);
         }
 
+        // Schmuck Profile Fix one-off: isolated branch. A refund here
+        // must NEVER unpay a membership, and a payment here must never
+        // create/extend a subscription.
+        if (profileFixOrders != null && profileFixOrders.handleIpn(
+                ipnPayment.getRawItemNumber(), ipnPayment.getRawCustom(),
+                txnType == null ? null : txnType.name(),
+                status == null ? null : status.name(),
+                ipnPayment.getPaymentGross(), ipnPayment.getCurrency(), ipnPayment.getTxnId())) {
+            return;
+        }
         // Cancel (Joey, 2026-12-26): access continues until the end
         // of the period already paid for. Do NOT flip is_paid while
         // end_date (+grace) is still in the future --
