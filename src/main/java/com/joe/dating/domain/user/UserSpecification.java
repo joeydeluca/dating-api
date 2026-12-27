@@ -20,6 +20,7 @@ public class UserSpecification {
         return (root, query, cb) ->
                     cb.and(
                             cb.equal(root.get("isDeleted"), "N"),
+                            cb.or(cb.isNull(root.get("isBanned")), cb.equal(root.get("isBanned"), "N")),
                             cb.equal(root.get("completionStatus"), CompletionStatus.COMPLETE.getId()),
                             cb.equal(root.get("siteId"), 3),
                             cb.isNotNull(root.get("birthDate"))

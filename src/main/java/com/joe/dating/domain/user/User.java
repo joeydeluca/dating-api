@@ -55,6 +55,10 @@ public class User extends DatingEntity {
     @Column(name = "is_deleted")
     private String isDeleted;
 
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    @Column(name = "is_banned")
+    private String isBanned;
+
     @Column(name = "ref_id")
     private String refId;
 
@@ -115,6 +119,7 @@ public class User extends DatingEntity {
         setCreatedDate(new Date());
         setCompletionStatus(CompletionStatus.INCOMPLETE);
         setIsDeleted(false);
+        setIsBanned(false);
         setIsPaid(false);
         setSiteId(3);
         if (marketingConsentStatus == null) marketingConsentStatus = "none";
@@ -207,6 +212,14 @@ public class User extends DatingEntity {
 
     public void setIsDeleted(boolean isDeleted) {
         this.isDeleted = Util.getBooleanForDb(isDeleted);
+    }
+
+    public boolean isBanned() {
+        return Util.getBooleanFromDb(isBanned);
+    }
+
+    public void setIsBanned(boolean isBanned) {
+        this.isBanned = Util.getBooleanForDb(isBanned);
     }
 
     public String getRefId() {

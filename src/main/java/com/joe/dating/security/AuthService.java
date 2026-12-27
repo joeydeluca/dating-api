@@ -19,13 +19,16 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PasswordService passwordService;
     private final PaidEntitlementService paidEntitlementService;
+    private final com.joe.dating.domain.user.AccountReturnService accountReturnService;
 
     public AuthService(JwtService jwtService, UserRepository userRepository, PasswordService passwordService,
-                       PaidEntitlementService paidEntitlementService) {
+                       PaidEntitlementService paidEntitlementService,
+                       com.joe.dating.domain.user.AccountReturnService accountReturnService) {
         this.jwtService = jwtService;
         this.userRepository = userRepository;
         this.passwordService = passwordService;
         this.paidEntitlementService = paidEntitlementService;
+        this.accountReturnService = accountReturnService;
     }
 
     public AuthContext createAuthContext(String email, String rawPassword) {
@@ -40,9 +43,13 @@ public class AuthService {
             userRepository.save(user);
             logger.info("Upgraded legacy password hash to bcrypt. userId={}", user.getId());
         }
+        if(user.isBanned()) {
+            logger.info("Attempted login to banned account. email={}", email);
+            throw new InvalidLoginException("Invalid login");
+        }
         if(user.isDeleted()) {
-            logger.info("Attempted login to deleted account. email={}", email);
-            throw new InvalidLoginException("Account deleted");
+            logger.info("Restoring closed account after password proof. userId={}", user.getId());
+            accountReturnService.restoreIfEligible(user);
         }
 
         return createAuthContext(

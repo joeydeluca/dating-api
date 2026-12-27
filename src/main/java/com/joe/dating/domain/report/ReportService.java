@@ -1,6 +1,7 @@
 package com.joe.dating.domain.report;
 
 import com.joe.dating.common.NotFoundException;
+import com.joe.dating.config.CacheConfig;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
 import com.joe.dating.domain.validaiton.ValidationException;
@@ -9,6 +10,7 @@ import com.joe.dating.email_sending.SupportEmail;
 import com.joe.dating.rest.ContactDto;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -111,5 +113,49 @@ public class ReportService {
         emailSender.sendEmail(new SupportEmail(contactDto));
 
         return new ReportResult(saved, false);
+    }
+
+    public List<ProfileReport> list(String status) {
+        if (status == null || status.trim().isEmpty() || "all".equalsIgnoreCase(status)) {
+            return reportRepository.findAllByOrderByCreatedAtDesc();
+        }
+        return reportRepository.findByStatusOrderByCreatedAtDesc(status.trim().toLowerCase());
+    }
+
+    @Transactional
+    @CacheEvict(cacheNames = {CacheConfig.USER_BY_ID_CACHE, CacheConfig.PROFILE_SEARCH_CACHE}, allEntries = true)
+    public ProfileReport resolve(Long reportId, String action, String note) {
+        if (reportId == null) {
+            throw new ValidationException("id", "report id is required");
+        }
+        ProfileReport report = reportRepository.findOne(reportId);
+        if (report == null) {
+            throw new NotFoundException();
+        }
+        String normalized = action == null ? "" : action.trim().toLowerCase();
+        if (!"dismiss".equals(normalized) && !"delete".equals(normalized) && !"ban".equals(normalized)) {
+            throw new ValidationException("action", "action must be dismiss, delete, or ban");
+        }
+        String trimmedNote = note == null ? null : note.trim();
+        if (trimmedNote != null && trimmedNote.length() > 500) {
+            throw new ValidationException("note", "note must be at most 500 characters");
+        }
+
+        User reported = report.getReported() == null ? null : userRepository.findOne(report.getReported().getId());
+        if (reported != null && ("delete".equals(normalized) || "ban".equals(normalized))) {
+            reported.setIsDeleted(true);
+            if ("ban".equals(normalized)) {
+                reported.setIsBanned(true);
+            }
+            userRepository.save(reported);
+        }
+
+        report.setStatus("resolved");
+        report.setResolution(normalized);
+        report.setResolutionNote(trimmedNote);
+        report.setResolvedAt(new Date());
+        logger.info("Resolved profile report; reportId={}, action={}, reportedId={}",
+                reportId, normalized, reported == null ? null : reported.getId());
+        return reportRepository.save(report);
     }
 }
