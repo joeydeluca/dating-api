@@ -15,7 +15,7 @@ public class AiProfileService {
   private final Set<Long> teaserUsed = ConcurrentHashMap.newKeySet();
   private final ObjectMapper mapper = new ObjectMapper();
   public boolean isEnabled(){return enabled;}
-  public boolean isConfigured(){return enabled && apiKey!=null && !apiKey.trim().isEmpty();}
+  public boolean isConfigured(){return enabled && apiKey!=null && !apiKey.replace("\uFEFF","").trim().isEmpty();}
   public boolean teaserAvailable(long uid){return !teaserUsed.contains(uid);}
   public boolean consumeTeaser(long uid){return teaserUsed.add(uid);}
   static final String[] BLOCK={"http://","https://","www.","@gmail","@hotmail","@yahoo","whatsapp","telegram","snapchat","onlyfans","cashapp","venmo","send money","gift card","crypto","underage","minor"};
@@ -33,19 +33,34 @@ public class AiProfileService {
     for(String b:BLOCK) if(low.contains(b)) throw new IllegalStateException("AI output blocked by moderation");
     return s.trim();
   }
+  boolean anthropic(){return baseUrl!=null && baseUrl.contains("anthropic.com");}
   public String generate(String system,String user){
     if(!isConfigured()) throw new IllegalStateException("AI Profile Fix not configured");
     Map<String,Object> body=new HashMap<>();
-    body.put("model",model); body.put("temperature",0.7); body.put("max_tokens",700);
+    body.put("model",model); body.put("max_tokens",700);
     List<Map<String,String>> msgs=new ArrayList<>();
-    msgs.add(msg("system",system)); msgs.add(msg("user",user)); body.put("messages",msgs);
     HttpHeaders h=new HttpHeaders(); h.setContentType(MediaType.APPLICATION_JSON);
-    h.set("Authorization","Bearer "+apiKey.trim());
-    String url=baseUrl.replaceAll("/$","")+"/chat/completions";
+    String url;
+    if(anthropic()){
+      // Anthropic Messages API: system is top-level, x-api-key + version headers
+      body.put("system",system);
+      msgs.add(msg("user",user)); body.put("messages",msgs);
+      h.set("x-api-key",apiKey.replace("\uFEFF","").trim());
+      h.set("anthropic-version","2023-06-01");
+      url=baseUrl.replaceAll("/$","")+"/messages";
+    }else{
+      body.put("temperature",0.7);
+      msgs.add(msg("system",system)); msgs.add(msg("user",user)); body.put("messages",msgs);
+      h.set("Authorization","Bearer "+apiKey.replace("\uFEFF","").trim());
+      url=baseUrl.replaceAll("/$","")+"/chat/completions";
+    }
     ResponseEntity<String> r=new RestTemplate().postForEntity(url,new HttpEntity<>(body,h),String.class);
     try{
       JsonNode n=mapper.readTree(r.getBody());
-      return moderateOutput(n.path("choices").path(0).path("message").path("content").asText());
+      String text=anthropic()
+        ? n.path("content").path(0).path("text").asText()
+        : n.path("choices").path(0).path("message").path("content").asText();
+      return moderateOutput(text);
     }catch(IllegalStateException e){throw e;}catch(Exception e){throw new IllegalStateException("AI response parse failed");}
   }
   private Map<String,String> msg(String role,String content){Map<String,String> m=new HashMap<>();m.put("role",role);m.put("content",content);return m;}
