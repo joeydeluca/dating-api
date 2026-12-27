@@ -36,7 +36,8 @@ public class UserServiceJoinCompletionTest {
         emailVerificationService = mock(EmailVerificationService.class);
         userService = new UserService(userRepository, emailVerificationService,
                 mock(AuthService.class), mock(PasswordService.class),
-                mock(SubscriptionRepository.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class), false);
+                mock(SubscriptionRepository.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class),
+                mock(AccountReturnService.class), false);
         existingUser = new User(1L);
         existingUser.setIsDeleted(false);
         existingUser.setCompletionStatus(CompletionStatus.INCOMPLETE);
@@ -179,7 +180,8 @@ public class UserServiceJoinCompletionTest {
     public void register_emailVerificationEnabledAndPassed_emailVerifiedTrue() {
         UserService verifyingService = new UserService(userRepository, emailVerificationService,
                 mock(AuthService.class), mock(PasswordService.class),
-                mock(SubscriptionRepository.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class), true);
+                mock(SubscriptionRepository.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class),
+                mock(AccountReturnService.class), true);
         when(userRepository.findByEmail(anyString())).thenReturn(Collections.<User>emptyList());
         when(userRepository.findByUsername(anyString())).thenReturn(Collections.<User>emptyList());
         when(emailVerificationService.verify("a@test.local")).thenReturn(true);
@@ -197,7 +199,8 @@ public class UserServiceJoinCompletionTest {
         // joining entirely -- no user row is created.
         UserService verifyingService = new UserService(userRepository, emailVerificationService,
                 mock(AuthService.class), mock(PasswordService.class),
-                mock(SubscriptionRepository.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class), true);
+                mock(SubscriptionRepository.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class),
+                mock(AccountReturnService.class), true);
         when(userRepository.findByEmail(anyString())).thenReturn(Collections.<User>emptyList());
         when(userRepository.findByUsername(anyString())).thenReturn(Collections.<User>emptyList());
         when(emailVerificationService.verify("bad@test.local")).thenReturn(false);

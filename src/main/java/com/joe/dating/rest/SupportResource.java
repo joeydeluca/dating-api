@@ -71,6 +71,10 @@ public class SupportResource {
             logger.info("Email does not exist.");
             return;
         }
+        if(user.get().isBanned()) {
+            logger.info("Password reset skipped for banned account.");
+            return;
+        }
 
         PasswordResetRequest passwordResetRequest = new PasswordResetRequest();
         passwordResetRequest.setEmail(email);
@@ -99,8 +103,15 @@ public class SupportResource {
         if(user == null) {
             throw new NotFoundException();
         }
+        if(user.isBanned()) {
+            throw new RuntimeException("Invalid request id");
+        }
 
         user.setPassword(passwordService.encode(passwordReset.password));
+        if(user.isDeleted()) {
+            user.setIsDeleted(false);
+            logger.info("Restored closed account after verified password reset. userId={}", user.getId());
+        }
         userRepository.save(user);
 
         passwordResetRequest.setResetCompletedDate(new Date());

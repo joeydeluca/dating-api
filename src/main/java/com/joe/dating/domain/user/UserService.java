@@ -48,6 +48,7 @@ public class UserService {
     private PasswordService passwordService;
     private final SubscriptionRepository subscriptionRepository;
     private final PaidEntitlementService paidEntitlementService;
+    private final AccountReturnService accountReturnService;
     private boolean enableEmailVerification;
 
     public UserService(
@@ -57,6 +58,7 @@ public class UserService {
             PasswordService passwordService,
             SubscriptionRepository subscriptionRepository,
             PaidEntitlementService paidEntitlementService,
+            AccountReturnService accountReturnService,
             @Value("${email.validation.enable}") boolean enableEmailVerification
     ) {
         this.userRepository = userRepository;
@@ -66,12 +68,13 @@ public class UserService {
         this.enableEmailVerification = enableEmailVerification;
         this.subscriptionRepository = subscriptionRepository;
         this.paidEntitlementService = paidEntitlementService;
+        this.accountReturnService = accountReturnService;
     }
 
     @Cacheable(cacheNames = USER_BY_ID_CACHE, key = "#id")
     public User findOne(Long id) {
         User user = userRepository.findOne(id);
-        if(user == null || user.isDeleted()) {
+        if(user == null || user.isDeleted() || user.isBanned()) {
             throw new IllegalArgumentException("User id does not exist");
         }
         return user;
@@ -82,8 +85,9 @@ public class UserService {
     }
 
     public AuthContext create(String email, String username, String password, Gender gender, Gender genderSeeking, boolean marketingOptIn) {
-        if(userRepository.findByEmail(email).size() > 0) {
-            throw new ValidationException("email", "Email address must be unique");
+        User existingByEmail = accountReturnService.findByEmail(email);
+        if(existingByEmail != null) {
+            accountReturnService.rejectExistingEmail(existingByEmail);
         }
         if(userRepository.findByUsername(username).size() > 0) {
             throw new ValidationException("username", "Username must be unique");

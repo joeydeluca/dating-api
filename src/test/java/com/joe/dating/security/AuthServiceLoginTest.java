@@ -17,7 +17,8 @@ public class AuthServiceLoginTest {
         User user = new User(); user.setId(1L); user.setPassword("hash");
         when(repo.findByEmail("a@b.c")).thenReturn(Collections.singletonList(user));
         when(passwords.matches("wrong", "hash")).thenReturn(false);
-        new AuthService(mock(JwtService.class), repo, passwords, mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class))
+        new AuthService(mock(JwtService.class), repo, passwords, mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class),
+                mock(com.joe.dating.domain.user.AccountReturnService.class))
                 .createAuthContext("a@b.c", "wrong");
     }
 
@@ -25,7 +26,8 @@ public class AuthServiceLoginTest {
     public void unknownEmailThrowsInvalidLogin() {
         UserRepository repo = mock(UserRepository.class);
         when(repo.findByEmail("no@b.c")).thenReturn(Collections.<User>emptyList());
-        new AuthService(mock(JwtService.class), repo, mock(PasswordService.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class))
+        new AuthService(mock(JwtService.class), repo, mock(PasswordService.class), mock(com.joe.dating.domain.entitlement.PaidEntitlementService.class),
+                mock(com.joe.dating.domain.user.AccountReturnService.class))
                 .createAuthContext("no@b.c", "whatever");
     }
 }

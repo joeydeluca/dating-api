@@ -116,6 +116,8 @@ alter table users add column marketing_consent_status varchar(16) not null defau
 alter table users add column marketing_consent_at datetime default null;
 alter table users add column marketing_consent_source varchar(32) default null;
 alter table users add column marketing_consent_wording varchar(32) default null;
+-- Growth: prod gets this from GrowthMigrationRunner / docs/growth-migration.sql.
+alter table users add column is_banned varchar(1) default 'N';
 
 DROP TABLE IF EXISTS `email_sends`;
 DROP TABLE IF EXISTS `email_campaigns`;
