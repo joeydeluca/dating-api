@@ -37,28 +37,6 @@ public class UnsubscribeResource {
         return ResponseEntity.ok("You have been unsubscribed from Ugly Schmucks email alerts.");
     }
 
-    @PostMapping("/unsubscribe-lifecycle")
-    public ResponseEntity<String> unsubscribeLifecycle(@RequestParam Long userId, @RequestParam String token) {
-        if (!tokens.isLifecycleValid(userId, token)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Invalid unsubscribe link.");
-        }
-        userService.updateMarketingConsent(userId, false, "unsubscribe");
-        return ResponseEntity.ok("You have been unsubscribed from Ugly Schmucks news and offers.");
-    }
-
-    @GetMapping(value = "/unsubscribe-lifecycle", produces = "text/html")
-    public ResponseEntity<String> confirmLifecyclePage(@RequestParam Long userId, @RequestParam String token) {
-        if (!tokens.isLifecycleValid(userId, token)) {
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Invalid unsubscribe link.");
-        }
-        String action = "/api/email/unsubscribe-lifecycle?userId=" + userId + "&token=" + token;
-        return ResponseEntity.ok("<html><body style=\"font-family:sans-serif;text-align:center;padding:40px\">"
-                + "<h2>Unsubscribe from Ugly Schmucks news and offers?</h2>"
-                + "<form method=\"post\" action=\"" + action + "\">"
-                + "<button type=\"submit\" style=\"font-size:16px;padding:10px 24px\">Unsubscribe</button></form>"
-                + "<p>Account alerts are separate and unchanged.</p></body></html>");
-    }
-
     @GetMapping(value = "/unsubscribe", produces = "text/html")
     public ResponseEntity<String> confirmPage(@RequestParam Long userId, @RequestParam String token) {
         if (!tokens.isValid(userId, token)) {

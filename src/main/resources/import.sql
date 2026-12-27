@@ -109,46 +109,6 @@ alter table users add column has_profile_photo varchar(1) default 'N';
 -- Phase 1: prod gets this from docs/phase-1-migration.sql (ddl-auto=none);
 -- this line only keeps the H2/dev schema created from import.sql in sync.
 alter table users add column email_verified varchar(1) default 'N';
--- Win-back: prod gets these from WinbackMigrationRunner /
--- docs/winback-migration.sql (ddl-auto=none); these lines only keep the
--- H2/dev schema created from import.sql in sync. Consent never backfilled.
-alter table users add column marketing_consent_status varchar(16) not null default 'none';
-alter table users add column marketing_consent_at datetime default null;
-alter table users add column marketing_consent_source varchar(32) default null;
-alter table users add column marketing_consent_wording varchar(32) default null;
-
-DROP TABLE IF EXISTS `email_sends`;
-DROP TABLE IF EXISTS `email_campaigns`;
-DROP TABLE IF EXISTS `email_suppressions`;
-CREATE TABLE IF NOT EXISTS `email_campaigns` (
-  `id` bigint(20) NOT NULL auto_increment,
-  `campaign_key` varchar(64) NOT NULL,
-  `segment` varchar(32) default NULL,
-  `template` varchar(32) default NULL,
-  `status` varchar(16) NOT NULL default 'draft',
-  `created_at` datetime default NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_campaign_key` (`campaign_key`)
-);
-CREATE TABLE IF NOT EXISTS `email_sends` (
-  `id` bigint(20) NOT NULL auto_increment,
-  `campaign_key` varchar(64) NOT NULL,
-  `user_id` int(11) NOT NULL,
-  `email_hash` varchar(64) default NULL,
-  `status` varchar(16) NOT NULL default 'sent',
-  `sent_at` datetime default NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_send_campaign_user` (`campaign_key`, `user_id`),
-  KEY `idx_sends_sent_at` (`sent_at`)
-);
-CREATE TABLE IF NOT EXISTS `email_suppressions` (
-  `id` bigint(20) NOT NULL auto_increment,
-  `email_hash` varchar(64) NOT NULL,
-  `reason` varchar(32) default NULL,
-  `created_at` datetime default NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uq_suppression_hash` (`email_hash`)
-);
 
 DROP TABLE IF EXISTS `photos`;
 CREATE TABLE IF NOT EXISTS `photos` (

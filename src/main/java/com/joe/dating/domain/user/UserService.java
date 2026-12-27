@@ -78,10 +78,6 @@ public class UserService {
     }
 
     public AuthContext create(String email, String username, String password, Gender gender, Gender genderSeeking) {
-        return create(email, username, password, gender, genderSeeking, false);
-    }
-
-    public AuthContext create(String email, String username, String password, Gender gender, Gender genderSeeking, boolean marketingOptIn) {
         if(userRepository.findByEmail(email).size() > 0) {
             throw new ValidationException("email", "Email address must be unique");
         }
@@ -106,14 +102,6 @@ public class UserService {
         user.setGender(gender);
         user.setGenderSeeking(genderSeeking);
         user.setCompletionStatus(CompletionStatus.INCOMPLETE);
-        if (marketingOptIn) {
-            user.setMarketingConsentStatus("opted_in");
-            user.setMarketingConsentAt(new java.util.Date());
-            user.setMarketingConsentSource("signup");
-            user.setMarketingConsentWording("v1-2026-12");
-        } else {
-            user.setMarketingConsentStatus("none");
-        }
 
         User createdUser = userRepository.save(user);
 
@@ -247,16 +235,6 @@ public class UserService {
     public User updateEmailSubscription(Long userId, EmailSubscription emailSubscription) {
         User existingUser = findOne(userId);
         existingUser.setEmailSubscription(emailSubscription);
-        return userRepository.save(existingUser);
-    }
-
-    @CacheEvict(cacheNames = USER_BY_ID_CACHE, key = "#userId")
-    public User updateMarketingConsent(Long userId, boolean optedIn, String source) {
-        User existingUser = findOne(userId);
-        existingUser.setMarketingConsentStatus(optedIn ? "opted_in" : "opted_out");
-        existingUser.setMarketingConsentAt(new java.util.Date());
-        existingUser.setMarketingConsentSource(source == null ? "settings" : source);
-        existingUser.setMarketingConsentWording("v1-2026-12");
         return userRepository.save(existingUser);
     }
 

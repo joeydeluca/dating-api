@@ -77,7 +77,7 @@ public class UserResource {
     @PostMapping
     public ResponseEntity<AuthContext> create(@RequestBody User user, HttpServletRequest request) {
         rateLimiter.check("register:" + RateLimiter.clientIp(request), 5, 60 * 60 * 1000L);
-        AuthContext authContext = userService.create(user.getEmail(), user.getUsername(), user.getPassword(), user.getGender(), user.getGenderSeeking(), Boolean.TRUE.equals(user.getMarketingOptIn()));
+        AuthContext authContext = userService.create(user.getEmail(), user.getUsername(), user.getPassword(), user.getGender(), user.getGenderSeeking());
         return ResponseEntity.ok(authContext);
     }
 
@@ -117,20 +117,6 @@ public class UserResource {
         verifyOwnership(userId, authToken);
 
         return ResponseEntity.ok(userService.updateEmailSubscription(userId, emailSubscription));
-    }
-
-    public static class MarketingConsentRequest {
-        public boolean optedIn;
-        public String source;
-    }
-
-    @PutMapping("/{id}/marketing-consent")
-    public ResponseEntity<User> updateMarketingConsent(
-            @PathVariable("id") Long userId,
-            @RequestBody MarketingConsentRequest req,
-            @RequestHeader(value = "authorization") String authToken) {
-        verifyOwnership(userId, authToken);
-        return ResponseEntity.ok(userService.updateMarketingConsent(userId, req.optedIn, req.source));
     }
 
     @DeleteMapping("/{id}")
