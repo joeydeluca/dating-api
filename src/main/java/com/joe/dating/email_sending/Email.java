@@ -20,6 +20,8 @@ public abstract class Email {
     abstract String getTemplateName();
     /** Alert/notification mail gets List-Unsubscribe; transactional (reset/support) does not. */
     boolean isAlert() { return false; }
+    boolean isLifecycle() { return false; }
+    String getTag() { return getClass().getSimpleName(); }
     Long getRecipientUserId() { return null; }
     String getText() {
         String html = getHtml();
