@@ -4,6 +4,7 @@ import com.joe.dating.config.CacheConfig;
 import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.payment.*;
 import com.joe.dating.domain.profilefix.ProfileFixOrderService;
+import com.joe.dating.domain.analytics.GaPurchaseTracker;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
 import com.joe.dating.domain.user.UserService;
@@ -31,10 +32,12 @@ public class PayPalService {
     private final PaidEntitlementService paidEntitlementService;
     private final String expectedReceiverEmail;
     private final ProfileFixOrderService profileFixOrders;
+    private final GaPurchaseTracker gaTracker;
 
     @org.springframework.beans.factory.annotation.Autowired
     public PayPalService(IPNRepository ipnRepository, SubscriptionRepository subscriptionRepository, ProductPriceRepository productPriceRepository, UserRepository userRepository, UserService userService, CacheConfig cacheConfig,
                          PaidEntitlementService paidEntitlementService, ProfileFixOrderService profileFixOrders,
+                         GaPurchaseTracker gaTracker,
                          @Value("${paypal.business-email:${paypal.business-name:}}") String expectedReceiverEmail) {
         this.ipnRepository = ipnRepository;
         this.subscriptionRepository = subscriptionRepository;
@@ -45,11 +48,12 @@ public class PayPalService {
         this.paidEntitlementService = paidEntitlementService;
         this.expectedReceiverEmail = expectedReceiverEmail;
         this.profileFixOrders = profileFixOrders;
+        this.gaTracker = gaTracker;
     }
     // Test/legacy constructor: no profile-fix orders wired.
     public PayPalService(IPNRepository a, SubscriptionRepository b, ProductPriceRepository c, UserRepository d, UserService e, CacheConfig f,
                          PaidEntitlementService g, String expectedReceiverEmail) {
-        this(a,b,c,d,e,f,g,null,expectedReceiverEmail);
+        this(a,b,c,d,e,f,g,null,null,expectedReceiverEmail);
     }
 
     public void processIPN(String rawIPN, Map<String, String> paypalParams) {
@@ -85,6 +89,16 @@ public class PayPalService {
                 txnType == null ? null : txnType.name(),
                 status == null ? null : status.name(),
                 ipnPayment.getPaymentGross(), ipnPayment.getCurrency(), ipnPayment.getTxnId())) {
+            // GA tracking only; handleIpn already validated amount/status.
+            if (gaTracker != null) {
+                if (PaymentStatus.Refunded.equals(status) || PaymentStatus.Reversed.equals(status)) {
+                    gaTracker.refund(null, ipnPayment.getPaymentGross(), ipnPayment.getCurrency(),
+                            ipnPayment.getTxnId(), ProfileFixOrderService.ITEM_NUMBER, "Schmuck Profile Fix");
+                } else if (TransactionType.web_accept.equals(txnType) && PaymentStatus.Completed.equals(status)) {
+                    gaTracker.purchaseProfileFix(ipnPayment.getPaymentGross(), ipnPayment.getCurrency(),
+                            ipnPayment.getTxnId());
+                }
+            }
             return;
         }
         // Cancel (Joey, 2026-12-26): access continues until the end
@@ -126,6 +140,10 @@ public class PayPalService {
             User user = resolveUser(ipnPayment);
             if (user != null) {
                 setUserAsUnpaid(user, ipnPayment, "payment_status=" + status);
+                if (gaTracker != null) {
+                    gaTracker.refund(user.getId(), ipnPayment.getPaymentGross(), ipnPayment.getCurrency(),
+                            ipnPayment.getTxnId(), "membership", "Membership");
+                }
             }
             return;
         }
@@ -174,6 +192,7 @@ public class PayPalService {
         logger.info("executing: getSubscription");
         Subscription subscription = getSubscription(user, productPrice, ipnPayment.getSubscrId());
 
+        boolean recurring = !subscription.getTransactions().isEmpty();
         logger.info("executing: checkForDuplicateTransaction");
         checkForDuplicateTransaction(subscription, ipnPayment.getTxnId());
 
@@ -187,6 +206,17 @@ public class PayPalService {
         setUserAsPaid(user);
 
         this.cacheConfig.evictUserId(user.getId());
+
+        // Server-side GA purchase (async, deduped by txn_id, never
+        // blocks/fails IPN). Client-side purchase removed to avoid
+        // double-counting with a different transaction_id.
+        if (gaTracker != null) {
+            gaTracker.purchaseSubscription(user.getId(), ipnPayment.getPaymentGross(),
+                    ipnPayment.getCurrency(), ipnPayment.getTxnId(),
+                    String.valueOf(productPrice.getId()),
+                    productPrice.getDurationText() + " Membership",
+                    productPrice.getDurationMonths(), recurring);
+        }
     }
 
     /**
