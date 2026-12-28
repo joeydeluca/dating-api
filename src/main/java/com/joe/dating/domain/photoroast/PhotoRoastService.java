@@ -12,6 +12,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.StringHttpMessageConverter;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -19,6 +21,7 @@ import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
@@ -398,7 +401,15 @@ public class PhotoRoastService {
     SimpleClientHttpRequestFactory f = new SimpleClientHttpRequestFactory();
     f.setConnectTimeout(8000);
     f.setReadTimeout(25000);
-    return new RestTemplate(f);
+    RestTemplate rt = new RestTemplate(f);
+    // Anthropic returns UTF-8 JSON. The default String converter is ISO-8859-1,
+    // which turns punctuation such as em dashes into mojibake.
+    for (HttpMessageConverter<?> converter : rt.getMessageConverters()) {
+      if (converter instanceof StringHttpMessageConverter) {
+        ((StringHttpMessageConverter) converter).setDefaultCharset(StandardCharsets.UTF_8);
+      }
+    }
+    return rt;
   }
 
   static boolean isJpeg(byte[] b) {

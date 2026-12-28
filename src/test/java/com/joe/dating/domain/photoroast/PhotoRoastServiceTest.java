@@ -1,13 +1,17 @@
 package com.joe.dating.domain.photoroast;
 
 import org.junit.Test;
+import org.springframework.http.converter.HttpMessageConverter;
+import org.springframework.http.converter.StringHttpMessageConverter;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.web.client.RestTemplate;
 
 import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.junit.Assert.*;
@@ -88,6 +92,18 @@ public class PhotoRoastServiceTest {
   static byte[] jpegBytes(int w, int h, Color c) throws Exception {
     return write(w, h, c, "jpg");
   }
+  @Test public void aiResponsesAreReadAsUtf8() {
+    RestTemplate rt = s.timedRestTemplate();
+    boolean found = false;
+    for (HttpMessageConverter<?> converter : rt.getMessageConverters()) {
+      if (converter instanceof StringHttpMessageConverter) {
+        assertEquals(StandardCharsets.UTF_8, ((StringHttpMessageConverter) converter).getDefaultCharset());
+        found = true;
+      }
+    }
+    assertTrue(found);
+  }
+
   static byte[] write(int w, int h, Color c, String fmt) throws Exception {
     BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
     Graphics2D g = img.createGraphics();
