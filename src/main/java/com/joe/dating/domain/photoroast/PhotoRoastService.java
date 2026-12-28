@@ -18,6 +18,8 @@ import org.springframework.web.client.RestTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -127,7 +129,13 @@ public class PhotoRoastService {
     return raw;
   }
 
+  // A small file can still expand to a huge bitmap (e.g. a 12000x12000 PNG
+  // under 5 MB). Check dimensions from the header before decoding so a
+  // decompression-bomb photo cannot OOM this single small instance.
+  static final long MAX_PIXELS = 50_000_000L;
+
   BufferedImage decode(byte[] raw) {
+    checkDimensions(raw);
     BufferedImage image;
     try {
       image = ImageIO.read(new ByteArrayInputStream(raw));
@@ -141,6 +149,32 @@ public class PhotoRoastService {
       throw new IllegalArgumentException("That photo is too small. Try a clearer JPEG or PNG.");
     }
     return image;
+  }
+
+  void checkDimensions(byte[] raw) {
+    ImageInputStream in = null;
+    ImageReader reader = null;
+    try {
+      in = ImageIO.createImageInputStream(new ByteArrayInputStream(raw));
+      if (in == null) return;
+      java.util.Iterator<ImageReader> readers = ImageIO.getImageReaders(in);
+      if (!readers.hasNext()) return;
+      reader = readers.next();
+      reader.setInput(in);
+      long pixels = (long) reader.getWidth(0) * (long) reader.getHeight(0);
+      if (pixels > MAX_PIXELS) {
+        throw new IllegalArgumentException("That photo is too large. Please use a smaller JPEG or PNG.");
+      }
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (Exception e) {
+      // Header unreadable: let decode() produce the friendly error.
+    } finally {
+      if (reader != null) reader.dispose();
+      if (in != null) {
+        try { in.close(); } catch (Exception ignored) {}
+      }
+    }
   }
 
   byte[] toJpeg(BufferedImage image) {
@@ -279,6 +313,8 @@ public class PhotoRoastService {
       out.put("faceFound", n.path("faceFound").asBoolean(true));
       return out;
     } catch (Exception e) {
+      // e.g. an AI refusal that returns prose instead of JSON.
+      log.warn("photo roast AI response was not usable JSON: {}", e.getClass().getSimpleName());
       throw new IllegalStateException("ai_unavailable");
     }
   }

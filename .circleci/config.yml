@@ -49,5 +49,5 @@ jobs:
             command -v eb
             ./gradlew clean build -x test || exit 1
             zip -r artifact.zip -j build/libs/dating-api-1.0.0.jar
-            zip -r artifact.zip .ebextensions Procfile
+            zip -r artifact.zip .ebextensions .platform Procfile
             eb deploy DatingApiPrd-env3 --staged

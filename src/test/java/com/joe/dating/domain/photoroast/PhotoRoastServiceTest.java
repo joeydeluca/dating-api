@@ -53,6 +53,16 @@ public class PhotoRoastServiceTest {
     }
   }
 
+  @Test public void rejectsHugeDimensions() throws Exception {
+    // 8000x8000 = 64MP > 50MP cap, even though the PNG file itself is small.
+    try {
+      s.decode(pngBytes(8000, 8000, Color.BLACK));
+      fail("huge-dimension image should have been rejected");
+    } catch (IllegalArgumentException expected) {
+      assertTrue(expected.getMessage().toLowerCase().contains("too large"));
+    }
+  }
+
   @Test public void parseJsonFromFence() {
     Map<String, Object> r = s.parseRoast("```json\n{\"score\":77,\"headline\":\"Hat vs lamp\",\"jokes\":[\"The lamp is winning.\"],\"faceFound\":true}\n```");
     assertEquals(77, r.get("score"));
