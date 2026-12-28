@@ -1,9 +1,14 @@
 package com.joe.dating.rest;
 
 import com.joe.dating.domain.photoroast.PhotoRoastService;
+import com.joe.dating.domain.photoroast.PhotoRoastShareService;
 import com.joe.dating.security.RateLimiter;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -18,10 +23,12 @@ import java.util.Map;
 @RequestMapping("/api/photo-roast")
 public class PhotoRoastResource {
   private final PhotoRoastService roast;
+  private final PhotoRoastShareService shares;
   private final RateLimiter limiter;
 
-  public PhotoRoastResource(PhotoRoastService roast, RateLimiter limiter) {
+  public PhotoRoastResource(PhotoRoastService roast, PhotoRoastShareService shares, RateLimiter limiter) {
     this.roast = roast;
+    this.shares = shares;
     this.limiter = limiter;
   }
 
@@ -34,7 +41,10 @@ public class PhotoRoastResource {
 
   @GetMapping("/status")
   public ResponseEntity<?> status() {
-    return ResponseEntity.ok(roast.status());
+    Map<String, Object> body = roast.status();
+    body.put("shareEnabled", shares.enabled());
+    body.put("shareRetentionDays", shares.retentionDays());
+    return ResponseEntity.ok(body);
   }
 
   /** Public, unauthenticated. Photo is scored in memory and discarded. */
@@ -44,7 +54,9 @@ public class PhotoRoastResource {
     limiter.check("photo-roast:" + ip, 6, 60 * 60 * 1000L);
     limiter.check("photo-roast-day:" + ip, 12, 24 * 60 * 60 * 1000L);
     try {
-      return ResponseEntity.ok(roast.roast(file));
+      Map<String, Object> result = roast.roast(file);
+      result.put("shareProof", shares.issueProof(file.getBytes(), result));
+      return ResponseEntity.ok(result);
     } catch (IllegalArgumentException e) {
       return ResponseEntity.badRequest().body(err("invalid_photo", e.getMessage()));
     } catch (IllegalStateException e) {
@@ -55,5 +67,73 @@ public class PhotoRoastResource {
     } catch (Exception e) {
       return ResponseEntity.status(503).body(err("ai_unavailable", "The roast booth is warming up. Try again in a bit."));
     }
+  }
+
+  /** Stores the photo only after the user opts in to a share link. */
+  @PostMapping("/share")
+  public ResponseEntity<?> share(@RequestParam("file") MultipartFile file,
+                                 @RequestParam("shareProof") String shareProof,
+                                 @RequestParam("result") String result,
+                                 @RequestParam("consent") String consent,
+                                 HttpServletRequest http) {
+    String ip = RateLimiter.clientIp(http);
+    limiter.check("photo-roast-share:" + ip, 6, 60 * 60 * 1000L);
+    limiter.check("photo-roast-share-day:" + ip, 12, 24 * 60 * 60 * 1000L);
+    try {
+      return ResponseEntity.ok(shares.create(file, shareProof, result, "true".equalsIgnoreCase(consent)));
+    } catch (IllegalArgumentException e) {
+      return ResponseEntity.badRequest().body(err("invalid_share", e.getMessage()));
+    } catch (IllegalStateException e) {
+      if ("share_full".equals(e.getMessage())) {
+        return ResponseEntity.status(429).body(err("share_full", "The share booth is full. Try again later, or share the score without the photo."));
+      }
+      return ResponseEntity.status(503).body(err("share_unavailable", "Photo sharing is unavailable right now. You can still share the score."));
+    } catch (Exception e) {
+      return ResponseEntity.status(503).body(err("share_unavailable", "Photo sharing is unavailable right now. You can still share the score."));
+    }
+  }
+
+  @GetMapping("/share/{token}")
+  public ResponseEntity<?> readShare(@PathVariable("token") String token, HttpServletRequest http) {
+    limiter.check("photo-roast-share-read:" + RateLimiter.clientIp(http), 60, 60 * 60 * 1000L);
+    Map<String, Object> share = shares.read(token);
+    if (share == null) return ResponseEntity.status(404).body(err("missing_share", "That roast link is gone or expired."));
+    return ResponseEntity.ok(share);
+  }
+
+  @GetMapping("/share/{token}/photo")
+  public ResponseEntity<byte[]> sharePhoto(@PathVariable("token") String token, HttpServletRequest http) {
+    limiter.check("photo-roast-share-read:" + RateLimiter.clientIp(http), 120, 60 * 60 * 1000L);
+    byte[] photo = shares.photo(token);
+    if (photo == null) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
+    HttpHeaders headers = new HttpHeaders();
+    headers.setContentType(MediaType.IMAGE_JPEG);
+    headers.setCacheControl("public, max-age=300");
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new ResponseEntity<byte[]>(photo, headers, HttpStatus.OK);
+  }
+
+  /** Crawler-friendly card. Humans are sent on to the photo roast page. */
+  @GetMapping(value = "/share/{token}/card", produces = MediaType.TEXT_HTML_VALUE)
+  public ResponseEntity<String> shareCard(@PathVariable("token") String token, HttpServletRequest http) {
+    limiter.check("photo-roast-share-read:" + RateLimiter.clientIp(http), 60, 60 * 60 * 1000L);
+    String page = shares.publicPage() + "?share=" + token
+        + "&utm_source=share&utm_medium=referral&utm_campaign=photo_roast";
+    String html = shares.cardHtml(token, page);
+    if (html == null) {
+      return ResponseEntity.status(404).body("That roast link is gone or expired.");
+    }
+    String origin = publicOrigin(http);
+    html = html.replace("content=\"/api/photo-roast/share/", "content=\"" + origin + "/api/photo-roast/share/")
+        .replace("src=\"/api/photo-roast/share/", "src=\"" + origin + "/api/photo-roast/share/");
+    return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(html);
+  }
+
+  private String publicOrigin(HttpServletRequest http) {
+    String proto = http.getHeader("X-Forwarded-Proto");
+    if (proto == null || proto.trim().isEmpty()) proto = http.getScheme();
+    String host = http.getHeader("X-Forwarded-Host");
+    if (host == null || host.trim().isEmpty()) host = http.getHeader("Host");
+    return proto + "://" + host;
   }
 }
