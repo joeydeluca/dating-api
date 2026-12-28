@@ -73,6 +73,8 @@ public class PhotoRoastServiceTest {
     assertTrue(((Number) b.get("score")).intValue() <= 40);
     assertTrue(a.get("jokes").toString().length() > 10);
     assertNotEquals(a.get("score").toString() + a.get("headline"), b.get("score").toString() + b.get("headline"));
+    assertTrue(String.valueOf(a.get("closer")).contains("good fit for Ugly Schmucks"));
+    assertTrue(String.valueOf(a.get("closer")).toLowerCase().contains("join"));
   }
 
   @Test public void disabledWithoutKey() {
