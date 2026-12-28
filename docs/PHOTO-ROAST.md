@@ -1,6 +1,6 @@
 # Photo roast
 
-Public endpoint for the Ugly Schmucks silly photo roast.
+Public endpoint for the Ugly Schmucks comedy photo roast. The model is prompted to be sharp, punchy, and absurd, with low joke scores allowed.
 
 - `GET /api/photo-roast/status` — `{enabled, provider, storesPhotos:false, maxBytes, accept}`
 - `POST /api/photo-roast` — multipart field `file` (JPEG or PNG, 5 MB max)

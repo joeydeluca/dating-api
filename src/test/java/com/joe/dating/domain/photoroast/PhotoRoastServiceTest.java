@@ -66,6 +66,7 @@ public class PhotoRoastServiceTest {
     assertNotNull(a.get("jokes"));
     assertEquals(false, a.get("photoStored"));
     assertTrue(((Number) a.get("score")).intValue() >= 1);
+    assertTrue(((Number) b.get("score")).intValue() <= 40);
     assertTrue(a.get("jokes").toString().length() > 10);
     assertNotEquals(a.get("score").toString() + a.get("headline"), b.get("score").toString() + b.get("headline"));
   }
