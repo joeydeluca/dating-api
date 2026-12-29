@@ -85,6 +85,52 @@ public class GaPurchaseTrackerTest {
     }
 
     @Test
+    public void purchase_usesRealGaClientAndSessionIds() throws Exception {
+        Map<String, String> attr = new HashMap<>();
+        attr.put("utm_source", "x"); attr.put("utm_medium", "social");
+        attr.put("paywall_trigger", "message_limit");
+        attr.put("ga_client_id", "123456789.987654321");
+        attr.put("ga_session_id", "1767000000");
+        tracker.recordAttribution(8L, attr);
+        // Latest session wins on re-post (checkout after signup).
+        Map<String, String> attr2 = new HashMap<>();
+        attr2.put("ga_client_id", "123456789.987654321");
+        attr2.put("ga_session_id", "1767001111");
+        attr2.put("paywall_trigger", "upgrade_page");
+        tracker.recordAttribution(8L, attr2);
+
+        tracker.purchaseSubscription(8L, 49.99, "USD", "TXN2", "3", "3 Month Membership", 3, false);
+        awaitHits(1);
+        String body = lastBody.get();
+        assertTrue(body, body.contains("\"client_id\":\"123456789.987654321\""));
+        assertTrue(body, body.contains("\"session_id\":1767001111"));
+        assertTrue(body, body.contains("\"engagement_time_msec\":1000"));
+        assertTrue(body, body.contains("\"trigger\":\"upgrade_page\""));
+        assertTrue(body, body.contains("\"acquisition_source\":\"x\""));
+        assertFalse(body, body.contains("server.8"));
+    }
+
+    @Test
+    public void purchase_withoutGaIds_fallsBackToInventedClientId() throws Exception {
+        tracker.purchaseSubscription(9L, 19.99, "USD", "TXN3", "2", "1 Month Membership", 1, false);
+        awaitHits(1);
+        String body = lastBody.get();
+        assertTrue(body, body.contains("\"client_id\":\"server.9\""));
+        assertTrue(body, body.contains("\"trigger\":\"unknown\""));
+        assertTrue(body, body.contains("\"engagement_time_msec\":1000"));
+    }
+
+    @Test
+    public void recurringRenewal_withoutAttribution_labelledHonestly() throws Exception {
+        tracker.purchaseSubscription(10L, 19.99, "USD", "TXN4", "2", "1 Month Membership", 1, true);
+        awaitHits(1);
+        String body = lastBody.get();
+        assertTrue(body, body.contains("\"trigger\":\"recurring_renewal\""));
+        assertTrue(body, body.contains("\"recurring\":\"yes\""));
+        assertFalse(body, body.contains("session_id"));
+    }
+
+    @Test
     public void refund_andProfileFix_send() throws Exception {
         tracker.purchaseProfileFix(9.99, "USD", "PF1");
         tracker.refund(7L, -19.99, "USD", "REF1", "membership", "Membership");

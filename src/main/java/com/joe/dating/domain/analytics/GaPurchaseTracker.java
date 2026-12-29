@@ -63,7 +63,8 @@ public class GaPurchaseTracker {
             " utm_source varchar(120) DEFAULT NULL, utm_medium varchar(120) DEFAULT NULL," +
             " utm_campaign varchar(120) DEFAULT NULL, referrer varchar(255) DEFAULT NULL," +
             " landing_page varchar(255) DEFAULT NULL, paywall_trigger varchar(64) DEFAULT NULL," +
-            " updated_at datetime DEFAULT NULL," +
+            " ga_client_id varchar(64) DEFAULT NULL, ga_session_id varchar(32) DEFAULT NULL," +
+            " captured_at datetime DEFAULT NULL, updated_at datetime DEFAULT NULL," +
             " PRIMARY KEY (user_id)" +
             ") ENGINE=InnoDB DEFAULT CHARSET=utf8";
 
@@ -112,6 +113,15 @@ public class GaPurchaseTracker {
                 jdbc.execute(DDL_EVENTS.replace(" ENGINE=InnoDB DEFAULT CHARSET=utf8", ""));
                 jdbc.execute(DDL_ATTRIBUTION.replace(" ENGINE=InnoDB DEFAULT CHARSET=utf8", ""));
             }
+            // Additive nullable columns for tables created before 2026-12-29.
+            // Each ALTER is independent; duplicate-column / dialect errors are
+            // ignored so DDL can never disable IPN or subscriptions.
+            for (String alter : new String[]{
+                    "ALTER TABLE user_attribution ADD COLUMN ga_client_id varchar(64) DEFAULT NULL",
+                    "ALTER TABLE user_attribution ADD COLUMN ga_session_id varchar(32) DEFAULT NULL",
+                    "ALTER TABLE user_attribution ADD COLUMN captured_at datetime DEFAULT NULL"}) {
+                try { jdbc.execute(alter); } catch (Exception ignored) {}
+            }
             ready = true;
             log.info("GA purchase tracker ready; MP secret configured={}", !StringUtils.isEmpty(apiSecret));
         } catch (Exception e) {
@@ -130,16 +140,23 @@ public class GaPurchaseTracker {
             // First-touch acquisition wins; paywall_trigger always updates.
             Object[] vals = {userId, clean(fields.get("utm_source"), 120), clean(fields.get("utm_medium"), 120),
                     clean(fields.get("utm_campaign"), 120), clean(fields.get("referrer"), 255),
-                    clean(fields.get("landing_page"), 255), clean(fields.get("paywall_trigger"), 64)};
+                    clean(fields.get("landing_page"), 255), clean(fields.get("paywall_trigger"), 64),
+                    cleanGaId(fields.get("ga_client_id")), cleanGaId(fields.get("ga_session_id"))};
             try {
-                jdbc.update("INSERT INTO user_attribution (user_id,utm_source,utm_medium,utm_campaign,referrer,landing_page,paywall_trigger,updated_at) VALUES (?,?,?,?,?,?,?,NOW())", vals);
+                jdbc.update("INSERT INTO user_attribution (user_id,utm_source,utm_medium,utm_campaign,referrer,landing_page,paywall_trigger,ga_client_id,ga_session_id,captured_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,CASE WHEN ? IS NULL THEN NULL ELSE NOW() END,NOW())",
+                        vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[7]);
             } catch (org.springframework.dao.DuplicateKeyException dup) {
+                // First-touch acquisition wins; trigger and GA ids are latest-wins
+                // (the checkout session is the one the purchase must stitch to).
                 jdbc.update("UPDATE user_attribution SET " +
                         "utm_source=COALESCE(utm_source,?),utm_medium=COALESCE(utm_medium,?)," +
                         "utm_campaign=COALESCE(utm_campaign,?),referrer=COALESCE(referrer,?)," +
                         "landing_page=COALESCE(landing_page,?)," +
-                        "paywall_trigger=COALESCE(?,paywall_trigger),updated_at=NOW() WHERE user_id=?",
-                        vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], userId);
+                        "paywall_trigger=COALESCE(?,paywall_trigger)," +
+                        "ga_client_id=COALESCE(?,ga_client_id),ga_session_id=COALESCE(?,ga_session_id)," +
+                        "captured_at=CASE WHEN ? IS NULL THEN captured_at ELSE NOW() END," +
+                        "updated_at=NOW() WHERE user_id=?",
+                        vals[1], vals[2], vals[3], vals[4], vals[5], vals[6], vals[7], vals[8], vals[7], userId);
             }
         } catch (Exception e) {
             log.warn("recordAttribution failed user={}: {}", userId, e.getMessage());
@@ -151,8 +168,8 @@ public class GaPurchaseTracker {
         Map<String, Object> params = baseParams(txnId, gross, currency, itemId, itemName);
         if (planMonths != null) params.put("plan_months", planMonths);
         params.put("recurring", recurring ? "yes" : "no");
-        addAttributionParams(userId, params);
-        send("purchase", userId, txnId, gross, params);
+        Map<String, Object> attribution = addAttributionParams(userId, params, recurring);
+        send("purchase", userId, txnId, gross, params, attribution);
     }
 
     public void purchaseProfileFix(Double gross, String currency, String txnId) {
@@ -161,15 +178,15 @@ public class GaPurchaseTracker {
         params.put("trigger", "profile_fix");
         params.put("source", "profile_fix");
         params.put("recurring", "no");
-        send("purchase", null, txnId, gross, params);
+        send("purchase", null, txnId, gross, params, null);
     }
 
     public void refund(Long userId, Double gross, String currency, String txnId,
                        String itemId, String itemName) {
         double value = gross == null ? 0 : Math.abs(gross);
         Map<String, Object> params = baseParams(txnId, value, currency, itemId, itemName);
-        addAttributionParams(userId, params);
-        send("refund", userId, txnId, value, params);
+        Map<String, Object> attribution = addAttributionParams(userId, params, false);
+        send("refund", userId, txnId, value, params, attribution);
     }
 
     private Map<String, Object> baseParams(String txnId, Double gross, String currency,
@@ -187,22 +204,29 @@ public class GaPurchaseTracker {
         return params;
     }
 
-    private void addAttributionParams(Long userId, Map<String, Object> params) {
+    private Map<String, Object> addAttributionParams(Long userId, Map<String, Object> params, boolean recurring) {
         Map<String, Object> a = attributionFor(userId);
         String trigger = str(a.get("paywall_trigger"));
+        // Renewals often have no recent checkout attribution. Label them
+        // honestly instead of unknown; never invent a trigger/source.
+        if (StringUtils.isEmpty(trigger) && recurring) {
+            trigger = "recurring_renewal";
+            a.remove("ga_session_id");
+        }
         params.put("trigger", StringUtils.isEmpty(trigger) ? "unknown" : trigger);
         params.put("source", StringUtils.isEmpty(trigger) ? "unknown" : trigger);
         putIf(params, "acquisition_source", a.get("utm_source"));
         putIf(params, "acquisition_medium", a.get("utm_medium"));
         putIf(params, "acquisition_campaign", a.get("utm_campaign"));
         putIf(params, "referrer", a.get("referrer"));
+        return a;
     }
 
     private Map<String, Object> attributionFor(Long userId) {
         if (!ready || userId == null) return new HashMap<>();
         try {
             List<Map<String, Object>> rows = jdbc.queryForList(
-                    "SELECT utm_source,utm_medium,utm_campaign,referrer,landing_page,paywall_trigger " +
+                    "SELECT utm_source,utm_medium,utm_campaign,referrer,landing_page,paywall_trigger,ga_client_id,ga_session_id " +
                     "FROM user_attribution WHERE user_id=?", userId);
             return rows.isEmpty() ? new HashMap<>() : rows.get(0);
         } catch (Exception e) {
@@ -211,7 +235,8 @@ public class GaPurchaseTracker {
     }
 
     /** Claim-then-send async. Returns immediately; never throws. */
-    void send(String eventName, Long userId, String txnId, Double value, Map<String, Object> params) {
+    void send(String eventName, Long userId, String txnId, Double value, Map<String, Object> params,
+              Map<String, Object> attribution) {
         try {
             if (!isConfigured()) {
                 log.info("GA MP not configured (no api_secret); skipping {} txn={}", eventName, txnId);
@@ -233,7 +258,7 @@ public class GaPurchaseTracker {
                 log.info("GA MP {} duplicate ignored txn={}", eventName, txnId);
                 return;
             }
-            final String payload = buildPayload(userId, eventName, params);
+            final String payload = buildPayload(userId, eventName, params, attribution);
             executor.submit(() -> {
                 try {
                     int code = post(payload);
@@ -260,15 +285,35 @@ public class GaPurchaseTracker {
         }
     }
 
-    String buildPayload(Long userId, String eventName, Map<String, Object> params) throws Exception {
+    String buildPayload(Long userId, String eventName, Map<String, Object> params,
+                        Map<String, Object> attribution) throws Exception {
+        // Real browser client_id/session_id stitch the MP event to the
+        // session that signed up / checked out. Invented id is fallback only
+        // (revenue still counts, channel will be Unassigned).
+        String gaClientId = attribution == null ? null : cleanGaId(str(attribution.get("ga_client_id")));
+        String gaSessionId = attribution == null ? null : cleanGaId(str(attribution.get("ga_session_id")));
+        if (gaSessionId != null) {
+            try { params.put("session_id", Long.parseLong(gaSessionId)); }
+            catch (NumberFormatException e) { params.put("session_id", gaSessionId); }
+        }
+        params.put("engagement_time_msec", 1000);
         Map<String, Object> event = new LinkedHashMap<>();
         event.put("name", eventName);
         event.put("params", params);
         Map<String, Object> root = new LinkedHashMap<>();
-        root.put("client_id", userId == null ? "server.profilefix" : "server." + userId);
+        root.put("client_id", gaClientId != null ? gaClientId
+                : (userId == null ? "server.profilefix" : "server." + userId));
         if (userId != null) root.put("user_id", String.valueOf(userId));
         root.put("events", java.util.Collections.singletonList(event));
         return mapper.writeValueAsString(root);
+    }
+
+    /** GA ids only: digits/dots/word chars, bounded. Rejects PII-shaped junk. */
+    static String cleanGaId(String v) {
+        if (v == null) return null;
+        v = v.trim();
+        if (v.isEmpty() || v.length() > 64 || !v.matches("[A-Za-z0-9._-]+")) return null;
+        return v;
     }
 
     int post(String payload) throws Exception {
