@@ -134,33 +134,72 @@ public class PhotoRoastShareService {
     return store.photo(token);
   }
 
-  public String cardHtml(String token, String pageUrl) {
+  /** Branded 1200x630 preview card. Null when the share is missing or expired. */
+  public byte[] preview(String token) {
     Map<String, Object> share = read(token);
     if (share == null) return null;
+    byte[] photo = store.photo(token);
+    if (photo == null) return null;
+    return PhotoRoastShareCard.jpeg(photo, share.get("score"), share.get("headline"));
+  }
+
+  public String cardHtml(String token, String pageUrl) {
+    Map<String, Object> share = read(token);
+    if (share == null) return genericCardHtml(pageUrl);
     String score = String.valueOf(share.get("score"));
     String headline = esc(String.valueOf(share.get("headline")));
-    String photo = esc(apiPhotoUrl(token));
+    String image = esc(apiPreviewUrl(token));
     String dest = esc(pageUrl);
-    String title = "Photo roast " + esc(score) + "/100";
-    String desc = headline + " Comedy only. Anyone with this link can view the photo.";
+    String title = "Photo roast " + esc(score) + "/100: " + headline;
+    String desc = headline + " Comedy roast from Ugly Schmucks. Personality still beats the picture.";
     return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         + "<title>" + title + "</title>"
         + "<meta name=\"robots\" content=\"noindex\">"
         + "<meta property=\"og:title\" content=\"" + title + "\">"
         + "<meta property=\"og:description\" content=\"" + desc + "\">"
-        + "<meta property=\"og:image\" content=\"" + photo + "\">"
+        + "<meta property=\"og:image\" content=\"" + image + "\">"
+        + "<meta property=\"og:image:secure_url\" content=\"" + image + "\">"
+        + "<meta property=\"og:image:width\" content=\"" + PhotoRoastShareCard.WIDTH + "\">"
+        + "<meta property=\"og:image:height\" content=\"" + PhotoRoastShareCard.HEIGHT + "\">"
+        + "<meta property=\"og:image:type\" content=\"image/jpeg\">"
+        + "<meta property=\"og:url\" content=\"" + dest + "\">"
         + "<meta property=\"og:type\" content=\"website\">"
+        + "<meta property=\"og:site_name\" content=\"Ugly Schmucks\">"
         + "<meta name=\"twitter:card\" content=\"summary_large_image\">"
         + "<meta name=\"twitter:title\" content=\"" + title + "\">"
         + "<meta name=\"twitter:description\" content=\"" + desc + "\">"
-        + "<meta name=\"twitter:image\" content=\"" + photo + "\">"
+        + "<meta name=\"twitter:image\" content=\"" + image + "\">"
         + "<meta http-equiv=\"refresh\" content=\"0;url=" + dest + "\">"
         + "<link rel=\"canonical\" href=\"" + dest + "\">"
         + "</head><body>"
         + "<p>" + title + "</p>"
-        + "<p><img src=\"" + photo + "\" alt=\"Shared photo roast\" style=\"max-width:100%\"></p>"
+        + "<p><img src=\"" + image + "\" alt=\"Shared photo roast preview\" style=\"max-width:100%\"></p>"
         + "<p>" + headline + "</p>"
         + "<p><a href=\"" + dest + "\">Open this roast</a></p>"
+        + "</body></html>";
+  }
+
+  /** Generic photo-roast preview used when a share token is missing or expired. */
+  public String genericCardHtml(String pageUrl) {
+    String dest = esc(pageUrl == null || pageUrl.trim().isEmpty() ? publicPage : pageUrl);
+    String title = "Roast my photo | Ugly Schmucks";
+    String desc = "Upload a photo for a free comedy roast and a joke score. Sharp, silly, and personality still beats the picture.";
+    return "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        + "<title>" + title + "</title>"
+        + "<meta name=\"robots\" content=\"noindex\">"
+        + "<meta property=\"og:title\" content=\"" + title + "\">"
+        + "<meta property=\"og:description\" content=\"" + desc + "\">"
+        + "<meta property=\"og:url\" content=\"" + dest + "\">"
+        + "<meta property=\"og:type\" content=\"website\">"
+        + "<meta property=\"og:site_name\" content=\"Ugly Schmucks\">"
+        + "<meta name=\"twitter:card\" content=\"summary\">"
+        + "<meta name=\"twitter:title\" content=\"" + title + "\">"
+        + "<meta name=\"twitter:description\" content=\"" + desc + "\">"
+        + "<meta http-equiv=\"refresh\" content=\"0;url=" + dest + "\">"
+        + "<link rel=\"canonical\" href=\"" + dest + "\">"
+        + "</head><body>"
+        + "<p>" + title + "</p>"
+        + "<p><a href=\"" + dest + "\">Open the photo roast</a></p>"
         + "</body></html>";
   }
 
@@ -230,8 +269,8 @@ public class PhotoRoastShareService {
     return Base64.getUrlEncoder().withoutPadding().encodeToString(buf);
   }
 
-  private String apiPhotoUrl(String token) {
-    return "/api/photo-roast/share/" + token + "/photo";
+  private String apiPreviewUrl(String token) {
+    return "/api/photo-roast/share/" + token + "/preview";
   }
 
   private PhotoRoastShareStore openStore(String bucket, String dir) {

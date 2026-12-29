@@ -106,27 +106,68 @@ public class PhotoRoastResource {
     limiter.check("photo-roast-share-read:" + RateLimiter.clientIp(http), 120, 60 * 60 * 1000L);
     byte[] photo = shares.photo(token);
     if (photo == null) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
-    HttpHeaders headers = new HttpHeaders();
-    headers.setContentType(MediaType.IMAGE_JPEG);
-    headers.setCacheControl("public, max-age=300");
-    headers.set("X-Content-Type-Options", "nosniff");
-    return new ResponseEntity<byte[]>(photo, headers, HttpStatus.OK);
+    return jpeg(photo);
+  }
+
+  /** Branded preview card image for link unfurls. Missing shares stay private. */
+  @GetMapping("/share/{token}/preview")
+  public ResponseEntity<byte[]> sharePreview(@PathVariable("token") String token, HttpServletRequest http) {
+    limiter.check("photo-roast-share-read:" + RateLimiter.clientIp(http), 120, 60 * 60 * 1000L);
+    byte[] preview = shares.preview(token);
+    if (preview == null) return ResponseEntity.status(HttpStatus.NOT_FOUND).body(null);
+    return jpeg(preview);
   }
 
   /** Crawler-friendly card. Humans are sent on to the photo roast page. */
   @GetMapping(value = "/share/{token}/card", produces = MediaType.TEXT_HTML_VALUE)
   public ResponseEntity<String> shareCard(@PathVariable("token") String token, HttpServletRequest http) {
     limiter.check("photo-roast-share-read:" + RateLimiter.clientIp(http), 60, 60 * 60 * 1000L);
-    String page = shares.publicPage() + "?share=" + token
-        + "&utm_source=share&utm_medium=referral&utm_campaign=photo_roast";
+    String page = publicSharePage(http, token);
     String html = shares.cardHtml(token, page);
-    if (html == null) {
-      return ResponseEntity.status(404).body("That roast link is gone or expired.");
-    }
     String origin = publicOrigin(http);
     html = html.replace("content=\"/api/photo-roast/share/", "content=\"" + origin + "/api/photo-roast/share/")
         .replace("src=\"/api/photo-roast/share/", "src=\"" + origin + "/api/photo-roast/share/");
     return ResponseEntity.ok().contentType(MediaType.TEXT_HTML).body(html);
+  }
+
+  private ResponseEntity<byte[]> jpeg(byte[] bytes) {
+    HttpHeaders headers = new HttpHeaders();
+    headers.setContentType(MediaType.IMAGE_JPEG);
+    headers.setCacheControl("public, max-age=300");
+    headers.set("X-Content-Type-Options", "nosniff");
+    return new ResponseEntity<byte[]>(bytes, headers, HttpStatus.OK);
+  }
+
+  private String publicSharePage(HttpServletRequest http, String token) {
+    StringBuilder page = new StringBuilder(shares.publicPage());
+    page.append("?share=").append(token);
+    boolean sawUtmSource = false;
+    boolean sawUtmMedium = false;
+    boolean sawUtmCampaign = false;
+    java.util.Enumeration<String> names = http.getParameterNames();
+    while (names.hasMoreElements()) {
+      String name = names.nextElement();
+      if (name == null || "share".equals(name)) continue;
+      if (!name.matches("[A-Za-z0-9_]+")) continue;
+      String value = http.getParameter(name);
+      if (value == null) continue;
+      page.append('&').append(name).append('=').append(urlEncode(value));
+      if ("utm_source".equals(name)) sawUtmSource = true;
+      if ("utm_medium".equals(name)) sawUtmMedium = true;
+      if ("utm_campaign".equals(name)) sawUtmCampaign = true;
+    }
+    if (!sawUtmSource) page.append("&utm_source=share");
+    if (!sawUtmMedium) page.append("&utm_medium=referral");
+    if (!sawUtmCampaign) page.append("&utm_campaign=photo_roast");
+    return page.toString();
+  }
+
+  private String urlEncode(String value) {
+    try {
+      return java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20");
+    } catch (Exception e) {
+      return "";
+    }
   }
 
   private String publicOrigin(HttpServletRequest http) {
@@ -134,6 +175,12 @@ public class PhotoRoastResource {
     if (proto == null || proto.trim().isEmpty()) proto = http.getScheme();
     String host = http.getHeader("X-Forwarded-Host");
     if (host == null || host.trim().isEmpty()) host = http.getHeader("Host");
+    if (host == null) host = "";
+    // Link previews reject plain http image URLs. The public API hosts are HTTPS.
+    if ("http".equalsIgnoreCase(proto) && (host.contains("cloudfront.net") || host.contains("uglyschmucks.com")
+        || host.contains("amazonaws.com"))) {
+      proto = "https";
+    }
     return proto + "://" + host;
   }
 }

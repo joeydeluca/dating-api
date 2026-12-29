@@ -7,7 +7,10 @@ Public endpoint for the Ugly Schmucks comedy photo roast. The model is prompted 
 - `POST /api/photo-roast/share` — multipart `file`, `shareProof`, `result`, `consent=true`. Stores the photo only after the user opts in.
 - `GET /api/photo-roast/share/{token}` — shared score and roast
 - `GET /api/photo-roast/share/{token}/photo` — shared JPEG, EXIF stripped
-- `GET /api/photo-roast/share/{token}/card` — HTML card with Open Graph tags for link previews
+- `GET /api/photo-roast/share/{token}/preview` — 1200x630 branded preview card (photo, score, headline, Ugly Schmucks URL). Served by the API; the share bucket stays private.
+- `GET /api/photo-roast/share/{token}/card` — HTML card with roast-specific Open Graph tags and `twitter:card=summary_large_image`. Missing or expired tokens return the generic photo-roast preview.
+
+Social crawlers that open `https://www.uglyschmucks.com/photo-roast?share=<token>` are redirected by the frontend CloudFront function to the card URL. Normal browsers still receive the Angular app.
 
 Uses the existing AI Profile settings: `AI_PROFILE_ENABLED`, `AI_API_KEY`, `AI_MODEL`, `AI_BASE_URL`. No new paid service.
 

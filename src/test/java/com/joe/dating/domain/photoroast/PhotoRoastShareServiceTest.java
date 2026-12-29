@@ -38,6 +38,20 @@ public class PhotoRoastShareServiceTest {
     byte[] stored = shares.photo(token);
     assertTrue(PhotoRoastService.isJpeg(stored));
     assertNull(shares.read("not-a-real-token"));
+    byte[] preview = shares.preview(token);
+    assertTrue(PhotoRoastService.isJpeg(preview));
+    BufferedImage card = ImageIO.read(new java.io.ByteArrayInputStream(preview));
+    assertEquals(1200, card.getWidth());
+    assertEquals(630, card.getHeight());
+    String html = shares.cardHtml(token, "https://www.uglyschmucks.com/photo-roast?share=" + token + "&utm_source=share");
+    assertTrue(html.contains("summary_large_image"));
+    assertTrue(html.contains("/preview"));
+    assertTrue(html.contains("Kitchen lighting filed a complaint"));
+    assertTrue(html.contains("og:title"));
+    String missing = shares.cardHtml("abcdefghijklmnopqrstuvwxyz123456", "https://www.uglyschmucks.com/photo-roast");
+    assertTrue(missing.contains("Roast my photo | Ugly Schmucks"));
+    assertFalse(missing.contains("summary_large_image"));
+    assertNull(shares.preview("abcdefghijklmnopqrstuvwxyz123456"));
   }
 
   @Test public void rejectsMismatchedPhoto() throws Exception {
