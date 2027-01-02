@@ -214,9 +214,12 @@ public class PaymentResource {
                     timedOfferService.getOrStart(auth.getUserId(), paidEntitled);
             paymentPageData.setOfferServerNowEpochMs(offer.getServerNowEpochMs());
             paymentPageData.setOfferDiscountPercent(offer.getDiscountPercent());
+            paymentPageData.setOfferActive(offer.isActive());
+            // Expiry surfaces for an unredeemed offer active OR
+            // expired (expired banner); null otherwise. Discounted
+            // prices only while active.
+            paymentPageData.setOfferExpiresAtEpochMs(offer.getExpiresAtEpochMs());
             if (offer.isActive()) {
-                paymentPageData.setOfferActive(true);
-                paymentPageData.setOfferExpiresAtEpochMs(offer.getExpiresAtEpochMs());
                 for (ProductPrice price : enabledPrices) {
                     if (price.getPrice() != null) {
                         price.setDiscountedPrice(

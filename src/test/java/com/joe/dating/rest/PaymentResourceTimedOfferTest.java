@@ -120,8 +120,29 @@ public class PaymentResourceTimedOfferTest {
     }
 
     @Test
-    public void expiredView_inactiveNullDiscounts() {
+    public void expiredView_inactivePastExpiryNullDiscounts() throws Exception {
         resource.request("token");
+        clock.set(T0 + 31L * 60 * 1000);
+        PaymentPageData data = resource.request("token").getBody();
+        assertFalse(data.isOfferActive());
+        // Past expiry + offerActive=false is the client's
+        // expired-banner signal; discounted prices stay null.
+        assertEquals(Long.valueOf(T0 + 30L * 60 * 1000), data.getOfferExpiresAtEpochMs());
+        assertEquals(T0 + 31L * 60 * 1000, data.getOfferServerNowEpochMs());
+        for (ProductPrice p : data.getProductPrices()) {
+            assertNull(p.getDiscountedPrice());
+        }
+        String json = new ObjectMapper().writeValueAsString(data);
+        assertTrue(json, json.contains("\"offerActive\":false"));
+        assertTrue(json, json.contains(
+                "\"offerExpiresAtEpochMs\":" + (T0 + 30L * 60 * 1000)));
+        assertFalse(json, json.contains("\"discountedPrice\":17.99"));
+    }
+
+    @Test
+    public void redeemedView_inactiveNullExpiryNullDiscounts() {
+        resource.request("token");
+        assertTrue(timedOffer.markRedeemed(7L, "TXN1"));
         clock.set(T0 + 31L * 60 * 1000);
         PaymentPageData data = resource.request("token").getBody();
         assertFalse(data.isOfferActive());

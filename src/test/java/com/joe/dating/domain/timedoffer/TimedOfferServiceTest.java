@@ -81,10 +81,15 @@ public class TimedOfferServiceTest {
         clock.set(T0 + 31L * 60 * 1000);
         TimedOfferService.OfferState state = service.getOrStart(7L, false);
         assertFalse(state.isActive());
-        assertNull(state.getExpiresAtEpochMs());
-        // Once ever: a much later view still does not start a new one.
+        // Expired but unredeemed: expiry still surfaced (past, with
+        // active=false) so the client can show its expired banner.
+        assertEquals(Long.valueOf(T0 + 30L * 60 * 1000), state.getExpiresAtEpochMs());
+        // Once ever: a much later view still does not start a new one,
+        // and still surfaces the same past expiry.
         clock.set(T0 + 365L * 24 * 3600 * 1000);
-        assertFalse(service.getOrStart(7L, false).isActive());
+        TimedOfferService.OfferState later = service.getOrStart(7L, false);
+        assertFalse(later.isActive());
+        assertEquals(Long.valueOf(T0 + 30L * 60 * 1000), later.getExpiresAtEpochMs());
         assertEquals(T0, service.findByUser(7L).getStartedAtMs());
     }
 
@@ -93,13 +98,16 @@ public class TimedOfferServiceTest {
         service.getOrStart(7L, false);
         assertTrue(service.markRedeemed(7L, "TXN1"));
         assertFalse(service.markRedeemed(7L, "TXN2")); // claim exactly once
-        assertFalse(service.getOrStart(7L, false).isActive());
+        TimedOfferService.OfferState state = service.getOrStart(7L, false);
+        assertFalse(state.isActive());
+        assertNull(state.getExpiresAtEpochMs()); // redeemed: no banner
     }
 
     @Test
     public void paidMember_doesNotStartOrSeeOffer() {
         TimedOfferService.OfferState state = service.getOrStart(7L, true);
         assertFalse(state.isActive());
+        assertNull(state.getExpiresAtEpochMs());
         assertNull(service.findByUser(7L)); // clock not burned
         // ...so when their period later ends, the offer is still there.
         assertTrue(service.getOrStart(7L, false).isActive());
@@ -107,11 +115,17 @@ public class TimedOfferServiceTest {
 
     @Test
     public void disabledFlag_neverStartsOrSurfaces() {
-        assertFalse(disabled.getOrStart(7L, false).isActive());
+        TimedOfferService.OfferState none = disabled.getOrStart(7L, false);
+        assertFalse(none.isActive());
+        assertNull(none.getExpiresAtEpochMs());
         assertNull(service.findByUser(7L));
-        // Kill switch also hides an already-issued offer on the page...
+        // Kill switch also hides an already-issued offer on the page,
+        // expiry included (no expired banner while disabled)...
         service.getOrStart(7L, false);
-        assertFalse(disabled.getOrStart(7L, false).isActive());
+        clock.set(T0 + 31L * 60 * 1000); // issued offer now expired
+        TimedOfferService.OfferState hidden = disabled.getOrStart(7L, false);
+        assertFalse(hidden.isActive());
+        assertNull(hidden.getExpiresAtEpochMs());
         // ...but the row survives for IPN honouring.
         assertNotNull(service.findByUser(7L));
     }

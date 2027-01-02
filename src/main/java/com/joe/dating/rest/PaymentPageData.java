@@ -18,8 +18,12 @@ public class PaymentPageData {
     // PayPal trial terms (a1=discountedPrice, p1=durationMonths, t1=M)
     // only while offerActive and its countdown from
     // offerExpiresAtEpochMs - offerServerNowEpochMs is > 0; a3/p3/t3
-    // always carry the regular price. offerExpiresAtEpochMs is null
-    // when there is no active offer.
+    // always carry the regular price. offerExpiresAtEpochMs carries
+    // the expiry of an unredeemed offer whether active or expired
+    // (past + offerActive=false is the client's expired-banner
+    // signal); it is null when there is no unredeemed offer to
+    // surface (none / redeemed / disabled / paid / no table).
+    // discountedPrice is set only while offerActive.
     private boolean offerActive;
     private Long offerExpiresAtEpochMs;
     private long offerServerNowEpochMs;

@@ -170,8 +170,19 @@ public class TimedOfferService {
             return new OfferState(false, null, serverNowEpochMs);
         }
 
+        /** Expired but unredeemed: inactive, expiry still surfaced. */
+        static OfferState expired(long expiresAtEpochMs, long serverNowEpochMs) {
+            return new OfferState(false, expiresAtEpochMs, serverNowEpochMs);
+        }
+
         public boolean isActive() { return active; }
-        /** Null unless active (none / expired / redeemed / disabled / paid). */
+        /**
+         * Expiry of the user's unredeemed offer, active or expired
+         * (the client shows its expired banner only when this is in
+         * the past with active=false). Null when there is no
+         * unredeemed offer to surface: none / redeemed / disabled /
+         * paid / missing table.
+         */
         public Long getExpiresAtEpochMs() { return expiresAtEpochMs; }
         public long getServerNowEpochMs() { return serverNowEpochMs; }
         public int getDiscountPercent() { return DISCOUNT_PERCENT; }
@@ -220,6 +231,10 @@ public class TimedOfferService {
      * returns the same row. Never resets, never throws: disabled,
      * already-paid, expired, redeemed, unknown user and missing-table
      * all return inactive so the payment page renders regular prices.
+     * An expired-but-unredeemed offer still surfaces its expiry
+     * (active=false, expiresAt in the past) so the client can show
+     * its expired banner; every other inactive case has a null
+     * expiry, and discounted prices are only ever set while active.
      *
      * Already-paid members do not start (and are not shown) an offer:
      * their upgrade view must not burn the once-ever offer, and a
@@ -247,8 +262,11 @@ public class TimedOfferService {
                 }
                 offer = findByUser(userId);
             }
-            if (offer == null || offer.isRedeemed() || now >= offer.getExpiresAtMs()) {
+            if (offer == null || offer.isRedeemed()) {
                 return OfferState.inactive(now);
+            }
+            if (now >= offer.getExpiresAtMs()) {
+                return OfferState.expired(offer.getExpiresAtMs(), now);
             }
             return new OfferState(true, offer.getExpiresAtMs(), now);
         } catch (RuntimeException e) {

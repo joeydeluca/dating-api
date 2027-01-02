@@ -20,8 +20,12 @@ Discounted first-period prices (10% off, floored to `.99`:
 `GET /api/payment/request` (`PaymentPageData`) gains:
 
 - `offerActive` boolean
-- `offerExpiresAtEpochMs` Long — null unless active (none / expired /
-  redeemed / disabled / already paid)
+- `offerExpiresAtEpochMs` Long — expiry of the member's unredeemed
+  offer, whether active or expired; null when there is no
+  unredeemed offer to surface (none / redeemed / disabled /
+  already paid / table missing). `offerActive=false` with
+  `offerExpiresAtEpochMs` in the past is the expired-banner signal;
+  null expiry means no banner.
 - `offerServerNowEpochMs` long — countdown = expires − serverNow,
   ticked down locally; never trust the device clock for the deadline
 - `offerDiscountPercent` int = 10
@@ -33,7 +37,8 @@ Client renders the PayPal subscription form with trial terms
 `offerActive` and countdown > 0; `a3/p3/t3` always carry the regular
 price/period, `src=1`, `custom=<userId>`, `item_number=<productPriceId>`
 as today. After expiry it must render the plain regular form (no
-`a1/p1/t1`).
+`a1/p1/t1`, `discountedPrice` null) and may show the expired banner
+from the past `offerExpiresAtEpochMs`.
 
 The clock starts on the first `GET /api/payment/request` while the
 member is **not paid-entitled** (live entitlement check, not the JWT
@@ -95,13 +100,15 @@ Both flags default **false**:
    (`docs/timed-offer-migration.sql`), verified at startup. Then
    disable the migration flag.
 3. Deploy the client rendering the contract above. With
-   `TIMED_OFFER_ENABLED=false` the API returns `offerActive=false`
-   and regular prices, so client-first is also safe.
+   `TIMED_OFFER_ENABLED=false` the API returns `offerActive=false`,
+   `offerExpiresAtEpochMs=null` and regular prices, so client-first
+   is also safe.
 4. Set `TIMED_OFFER_ENABLED=true`. Offers start on first unpaid
    paywall view from that moment.
 
 Kill switch: `TIMED_OFFER_ENABLED=false` stops starting/surfacing
-offers immediately. IPN deliberately does **not** check the flag:
+offers immediately (expiry null too, so no expired banner).
+IPN deliberately does **not** check the flag:
 already-issued offers (validated signup) are still honoured so a
 member mid-checkout gets the price they were shown. A missing
 `timed_offers` table likewise degrades to inactive on the payment
