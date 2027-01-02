@@ -165,10 +165,31 @@ public class GaPurchaseTracker {
 
     public void purchaseSubscription(Long userId, Double gross, String currency, String txnId,
                                      String itemId, String itemName, Integer planMonths, boolean recurring) {
+        purchaseSubscription(userId, gross, currency, txnId, itemId, itemName, planMonths, recurring, null);
+    }
+
+    /**
+     * Timed-offer variant: value stays the actual discounted gross.
+     * triggerOverride (e.g. "timed_offer_10pct") replaces the paywall
+     * trigger so offer conversions are separable in GA; the original
+     * paywall trigger is kept as paywall_trigger, and source keeps the
+     * attribution trigger when one exists.
+     */
+    public void purchaseSubscription(Long userId, Double gross, String currency, String txnId,
+                                     String itemId, String itemName, Integer planMonths, boolean recurring,
+                                     String triggerOverride) {
         Map<String, Object> params = baseParams(txnId, gross, currency, itemId, itemName);
         if (planMonths != null) params.put("plan_months", planMonths);
         params.put("recurring", recurring ? "yes" : "no");
         Map<String, Object> attribution = addAttributionParams(userId, params, recurring);
+        if (!StringUtils.isEmpty(triggerOverride)) {
+            params.put("paywall_trigger", params.get("trigger"));
+            params.put("trigger", triggerOverride);
+            params.put("timed_offer", "yes");
+            if ("unknown".equals(params.get("source"))) {
+                params.put("source", triggerOverride);
+            }
+        }
         send("purchase", userId, txnId, gross, params, attribution);
     }
 

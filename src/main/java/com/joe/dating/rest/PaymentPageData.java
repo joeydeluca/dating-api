@@ -1,6 +1,7 @@
 package com.joe.dating.rest;
 
 import com.joe.dating.domain.payment.ProductPrice;
+import com.joe.dating.domain.timedoffer.TimedOfferService;
 
 import java.util.List;
 
@@ -13,6 +14,20 @@ public class PaymentPageData {
     private String paypalUnsubscribeUrl;
     private String paypalBusinessName;
     private boolean phase2PricingEnabled;
+    // Timed offer contract (docs/TIMED-OFFER.md): client renders the
+    // PayPal trial terms (a1=discountedPrice, p1=durationMonths, t1=M)
+    // only while offerActive and its countdown from
+    // offerExpiresAtEpochMs - offerServerNowEpochMs is > 0; a3/p3/t3
+    // always carry the regular price. offerExpiresAtEpochMs carries
+    // the expiry of an unredeemed offer whether active or expired
+    // (past + offerActive=false is the client's expired-banner
+    // signal); it is null when there is no unredeemed offer to
+    // surface (none / redeemed / disabled / paid / no table).
+    // discountedPrice is set only while offerActive.
+    private boolean offerActive;
+    private Long offerExpiresAtEpochMs;
+    private long offerServerNowEpochMs;
+    private int offerDiscountPercent = TimedOfferService.DISCOUNT_PERCENT;
 
     public List<ProductPrice> getProductPrices() {
         return productPrices;
@@ -70,6 +85,38 @@ public class PaymentPageData {
         this.phase2PricingEnabled = phase2PricingEnabled;
     }
 
+
+    public boolean isOfferActive() {
+        return offerActive;
+    }
+
+    public void setOfferActive(boolean offerActive) {
+        this.offerActive = offerActive;
+    }
+
+    public Long getOfferExpiresAtEpochMs() {
+        return offerExpiresAtEpochMs;
+    }
+
+    public void setOfferExpiresAtEpochMs(Long offerExpiresAtEpochMs) {
+        this.offerExpiresAtEpochMs = offerExpiresAtEpochMs;
+    }
+
+    public long getOfferServerNowEpochMs() {
+        return offerServerNowEpochMs;
+    }
+
+    public void setOfferServerNowEpochMs(long offerServerNowEpochMs) {
+        this.offerServerNowEpochMs = offerServerNowEpochMs;
+    }
+
+    public int getOfferDiscountPercent() {
+        return offerDiscountPercent;
+    }
+
+    public void setOfferDiscountPercent(int offerDiscountPercent) {
+        this.offerDiscountPercent = offerDiscountPercent;
+    }
 
     public String getPaypalUnsubscribeUrl() {
         return paypalUnsubscribeUrl;

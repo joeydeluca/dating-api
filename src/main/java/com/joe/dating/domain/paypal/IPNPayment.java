@@ -21,6 +21,14 @@ public class IPNPayment {
     public final static String PAYPAL_RECEIVER_EMAIL = "receiver_email";
     public final static String PAYPAL_BUSINESS = "business";
     public final static String PAYPAL_MC_GROSS = "mc_gross";
+    // Subscription terms on subscr_signup (timed-offer trial period):
+    // mc_amount1/period1 = trial (first period), mc_amount3/period3 =
+    // regular recurring terms. period values look like "1 M" / "3 M".
+    public final static String PAYPAL_MC_AMOUNT1 = "mc_amount1";
+    public final static String PAYPAL_MC_AMOUNT3 = "mc_amount3";
+    public final static String PAYPAL_PERIOD1 = "period1";
+    public final static String PAYPAL_PERIOD3 = "period3";
+    public final static String PAYPAL_RECURRING = "recurring";
 
     private TransactionType transactionType;
     private PaymentStatus paymentStatus;
@@ -33,6 +41,11 @@ public class IPNPayment {
     private String receiverEmail;
     private String rawItemNumber;
     private String rawCustom;
+    private Double mcAmount1;
+    private Double mcAmount3;
+    private Integer period1Months;
+    private Integer period3Months;
+    private String recurring;
 
     public IPNPayment(Map<String, String> params) {
         try {
@@ -59,6 +72,11 @@ public class IPNPayment {
         rawCustom = params.get(PAYPAL_CUSTOM);
         receiverEmail = !StringUtils.isEmpty(params.get(PAYPAL_RECEIVER_EMAIL))
                 ? params.get(PAYPAL_RECEIVER_EMAIL) : params.get(PAYPAL_BUSINESS);
+        mcAmount1 = parseDouble(params.get(PAYPAL_MC_AMOUNT1));
+        mcAmount3 = parseDouble(params.get(PAYPAL_MC_AMOUNT3));
+        period1Months = parsePeriodMonths(params.get(PAYPAL_PERIOD1));
+        period3Months = parsePeriodMonths(params.get(PAYPAL_PERIOD3));
+        recurring = params.get(PAYPAL_RECURRING);
     }
 
     public TransactionType getTransactionType() {
@@ -93,6 +111,13 @@ public class IPNPayment {
         return txnId;
     }
 
+    public Double getMcAmount1() { return mcAmount1; }
+    public Double getMcAmount3() { return mcAmount3; }
+    /** Trial period in months, or null if absent / not a month period. */
+    public Integer getPeriod1Months() { return period1Months; }
+    /** Regular period in months, or null if absent / not a month period. */
+    public Integer getPeriod3Months() { return period3Months; }
+    public String getRecurring() { return recurring; }
     public String getRawItemNumber(){return rawItemNumber;}
     public String getRawCustom(){return rawCustom;}
     public String getReceiverEmail() {
@@ -113,6 +138,33 @@ public class IPNPayment {
             return StringUtils.isEmpty(value) ? null : Double.parseDouble(value.trim());
         } catch (NumberFormatException e) {
             logger.error("Invalid amount IPN value: {}", value);
+            return null;
+        }
+    }
+
+    /**
+     * PayPal period format: "<n> <unit>", unit D/W/M/Y (e.g. "1 M",
+     * "3 M"). Only month periods are meaningful for our plans; any
+     * other unit (or garbage) returns null so trial validation fails
+     * closed instead of guessing. A bare number is treated as months
+     * (the month count still has to match the plan exactly).
+     */
+    static Integer parsePeriodMonths(String value) {
+        if (StringUtils.isEmpty(value)) {
+            return null;
+        }
+        String[] parts = value.trim().split("\\s+");
+        try {
+            int n = Integer.parseInt(parts[0]);
+            if (parts.length == 1) {
+                return n;
+            }
+            String unit = parts[1].trim().toUpperCase();
+            if ("M".equals(unit) || "MONTH".equals(unit) || "MONTHS".equals(unit)) {
+                return n;
+            }
+            return null;
+        } catch (NumberFormatException e) {
             return null;
         }
     }

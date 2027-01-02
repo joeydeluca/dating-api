@@ -4,6 +4,7 @@ import com.joe.dating.config.CacheConfig;
 import com.joe.dating.domain.entitlement.PaidEntitlementService;
 import com.joe.dating.domain.payment.*;
 import com.joe.dating.domain.profilefix.ProfileFixOrderService;
+import com.joe.dating.domain.timedoffer.TimedOfferService;
 import com.joe.dating.domain.analytics.GaPurchaseTracker;
 import com.joe.dating.domain.user.User;
 import com.joe.dating.domain.user.UserRepository;
@@ -33,11 +34,12 @@ public class PayPalService {
     private final String expectedReceiverEmail;
     private final ProfileFixOrderService profileFixOrders;
     private final GaPurchaseTracker gaTracker;
+    private final TimedOfferService timedOfferService;
 
     @org.springframework.beans.factory.annotation.Autowired
     public PayPalService(IPNRepository ipnRepository, SubscriptionRepository subscriptionRepository, ProductPriceRepository productPriceRepository, UserRepository userRepository, UserService userService, CacheConfig cacheConfig,
                          PaidEntitlementService paidEntitlementService, ProfileFixOrderService profileFixOrders,
-                         GaPurchaseTracker gaTracker,
+                         GaPurchaseTracker gaTracker, TimedOfferService timedOfferService,
                          @Value("${paypal.business-email:${paypal.business-name:}}") String expectedReceiverEmail) {
         this.ipnRepository = ipnRepository;
         this.subscriptionRepository = subscriptionRepository;
@@ -49,11 +51,12 @@ public class PayPalService {
         this.expectedReceiverEmail = expectedReceiverEmail;
         this.profileFixOrders = profileFixOrders;
         this.gaTracker = gaTracker;
+        this.timedOfferService = timedOfferService;
     }
-    // Test/legacy constructor: no profile-fix orders wired.
+    // Test/legacy constructor: no profile-fix orders / timed offer wired.
     public PayPalService(IPNRepository a, SubscriptionRepository b, ProductPriceRepository c, UserRepository d, UserService e, CacheConfig f,
                          PaidEntitlementService g, String expectedReceiverEmail) {
-        this(a,b,c,d,e,f,g,null,null,expectedReceiverEmail);
+        this(a,b,c,d,e,f,g,null,null,null,expectedReceiverEmail);
     }
 
     public void processIPN(String rawIPN, Map<String, String> paypalParams) {
@@ -76,6 +79,10 @@ public class PayPalService {
                 || PaymentStatus.Reversed.equals(status)
                 || PaymentStatus.Canceled_Reversal.equals(status)
                 || TransactionType.subscr_payment.equals(txnType)
+                // subscr_signup records timed-offer trial terms that a
+                // later discounted payment is validated against, so it
+                // is state-changing and must prove it was paid TO us.
+                || TransactionType.subscr_signup.equals(txnType)
                 || TransactionType.web_accept.equals(txnType);
         if (stateChanging) {
             validateReceiver(ipnPayment);
@@ -99,6 +106,14 @@ public class PayPalService {
                             ipnPayment.getTxnId());
                 }
             }
+            return;
+        }
+        // Subscription signup: only the timed-offer trial terms need
+        // action (record validated mc_amount1/mc_amount3 so the
+        // discounted first payment can credit). A regular signup is
+        // logged and ignored exactly as before this feature.
+        if (TransactionType.subscr_signup.equals(txnType)) {
+            handleSignup(ipnPayment);
             return;
         }
         // Cancel (Joey, 2026-12-26): access continues until the end
@@ -187,17 +202,204 @@ public class PayPalService {
 
         User user = getUser(ipnPayment.getUserId());
         ProductPrice productPrice = getProductPrice(ipnPayment.getItemNumber());
-        validateAmountAndCurrency(ipnPayment, productPrice, user);
+        validateCurrency(ipnPayment, productPrice);
+        Double gross = ipnPayment.getPaymentGross();
+        double regular = productPrice.getPrice() == null ? 0 : productPrice.getPrice();
 
+        // Timed-offer discounted first period: exact discount amount,
+        // below regular. Checked BEFORE grandfathering: a member with
+        // a low historical floor buying at the discount must redeem
+        // the offer, not slip through as a "grandfathered renewal"
+        // and keep the discount for later. Note the feature flag is
+        // NOT consulted here -- issued offers are honoured even if
+        // TIMED_OFFER_ENABLED was later turned off.
+        if (timedOfferService != null && gross != null && gross < regular - 0.01
+                && TimedOfferService.amountsEqual(gross, TimedOfferService.discountedPrice(regular))) {
+            if (handleDiscountedPayment(ipnPayment, user, productPrice, gross)) {
+                return; // credited, or stored pending its signup IPN
+            }
+            // handleDiscountedPayment returns false only when there is
+            // no offer to honour (none / expired past grace): fall
+            // through to grandfathering, then rejection.
+        }
+
+        validateAmount(ipnPayment, productPrice, user);
+        creditSubscription(user, productPrice, gross, ipnPayment.getCurrency(),
+                ipnPayment.getTxnId(), ipnPayment.getSubscrId(), null);
+    }
+
+    /**
+     * subscr_signup handling. Distinguishing trial from regular:
+     * mc_amount1 absent, or equal to the regular price, is a regular
+     * signup (log + ignore, as before). mc_amount1 present and
+     * different from regular is a trial attempt and is validated
+     * strictly; any mismatch throws and records nothing.
+     */
+    private void handleSignup(IPNPayment ipnPayment) {
+        if (ipnPayment.getMcAmount1() == null) {
+            logger.info("subscr_signup (regular, no trial terms) ignored. custom={} subscr_id={}",
+                    ipnPayment.getUserId(), ipnPayment.getSubscrId());
+            return;
+        }
+        // Trial terms present: we must be able to identify the plan
+        // and member to validate them. Fail closed.
+        ProductPrice productPrice = getProductPrice(ipnPayment.getItemNumber());
+        double regular = productPrice.getPrice() == null ? 0 : productPrice.getPrice();
+        if (TimedOfferService.amountsEqual(ipnPayment.getMcAmount1(), regular)) {
+            if (ipnPayment.getMcAmount3() != null
+                    && !TimedOfferService.amountsEqual(ipnPayment.getMcAmount3(), regular)) {
+                // Regular first period but off-price renewal terms:
+                // today's behaviour (renewal IPN amount validation is
+                // the backstop); warn so it is visible, do not break
+                // the regular flow.
+                logger.warn("subscr_signup regular mc_amount1 but mc_amount3={} != regular={}. "
+                                + "custom={} subscr_id={}",
+                        ipnPayment.getMcAmount3(), regular,
+                        ipnPayment.getUserId(), ipnPayment.getSubscrId());
+            } else {
+                logger.info("subscr_signup (regular) ignored. custom={} subscr_id={}",
+                        ipnPayment.getUserId(), ipnPayment.getSubscrId());
+            }
+            return;
+        }
+        if (timedOfferService == null) {
+            throw new IllegalArgumentException(
+                    "Trial subscr_signup but timed offer not wired. subscr_id=" + ipnPayment.getSubscrId());
+        }
+        User user = getUser(ipnPayment.getUserId());
+        TimedOfferService.Offer offer = timedOfferService.validateAndRecordSignup(
+                user.getId(), productPrice,
+                ipnPayment.getMcAmount1(), ipnPayment.getPeriod1Months(),
+                ipnPayment.getMcAmount3(), ipnPayment.getPeriod3Months(),
+                ipnPayment.getCurrency(), ipnPayment.getSubscrId(), ipnPayment.getRecurring());
+
+        // Payment-before-signup reconciliation: a discounted payment
+        // stored pending for this exact subscription credits now that
+        // its terms are validated.
+        if (offer.getPendingTxnId() != null
+                && ipnPayment.getSubscrId().equals(offer.getPendingSubscrId())
+                && productPrice.getId().equals(offer.getPendingProductPriceId())
+                && TimedOfferService.amountsEqual(offer.getPendingAmount(), offer.getDiscountAmount())) {
+            logger.info("Timed offer pending payment crediting on signup. user={} txn_id={} subscr_id={}",
+                    user.getId(), offer.getPendingTxnId(), ipnPayment.getSubscrId());
+            redeemAndCredit(user, productPrice, offer.getPendingAmount(),
+                    productPrice.getCurrency(), offer.getPendingTxnId(), ipnPayment.getSubscrId());
+            timedOfferService.clearPending(user.getId(), offer.getPendingTxnId());
+        } else if (offer.getPendingTxnId() != null) {
+            logger.error("TIMED OFFER PENDING MISMATCH: pending txn={} subscr={} product={} amount={} "
+                            + "does not match validated signup subscr={} product={}; NOT credited, "
+                            + "manual reconciliation needed. user={}",
+                    offer.getPendingTxnId(), offer.getPendingSubscrId(),
+                    offer.getPendingProductPriceId(), offer.getPendingAmount(),
+                    ipnPayment.getSubscrId(), productPrice.getId(), user.getId());
+        }
+    }
+
+    /**
+     * Exact-discount subscr_payment. Returns true when handled
+     * (credited, or stored pending its signup); false when there is
+     * no live offer to honour and the caller should fall through to
+     * grandfathering/rejection. Throws when an offer exists but the
+     * payment must not credit (already redeemed = discounted renewal
+     * attempt; prior transaction on this subscription).
+     */
+    private boolean handleDiscountedPayment(IPNPayment ipnPayment, User user,
+                                            ProductPrice productPrice, double gross) {
+        TimedOfferService.Offer offer = timedOfferService.findByUserQuietly(user.getId());
+        if (offer == null) {
+            return false;
+        }
+        if (offer.isRedeemed()) {
+            // Renewal (or second purchase) at the discounted amount:
+            // the discount was first-period only.
+            logger.error("Timed offer discounted payment REJECTED: offer already redeemed. "
+                            + "user={} subscr_id={} txn_id={} gross={}",
+                    user.getId(), ipnPayment.getSubscrId(), ipnPayment.getTxnId(), gross);
+            throw new IllegalArgumentException(
+                    "Discounted payment after timed offer redeemed, txn_id=" + ipnPayment.getTxnId());
+        }
+        if (timedOfferService.isValidatedDiscountPayment(
+                offer, ipnPayment.getSubscrId(), productPrice.getId(), gross)) {
+            // First transaction for this PayPal subscription only: if
+            // our subscription row already carries this subscr_id with
+            // transactions, a payment on it already credited.
+            Subscription existing = subscriptionRepository
+                    .findByProcessorSubscriptionId(ipnPayment.getSubscrId());
+            if (existing != null && existing.getUser() != null
+                    && user.getId().equals(existing.getUser().getId())
+                    && !existing.getTransactions().isEmpty()) {
+                logger.error("Timed offer discounted payment REJECTED: subscription already has "
+                                + "transactions. user={} subscr_id={} txn_id={}",
+                        user.getId(), ipnPayment.getSubscrId(), ipnPayment.getTxnId());
+                throw new IllegalArgumentException(
+                        "Discounted payment is not first for subscription, txn_id=" + ipnPayment.getTxnId());
+            }
+            redeemAndCredit(user, productPrice, gross, ipnPayment.getCurrency(),
+                    ipnPayment.getTxnId(), ipnPayment.getSubscrId());
+            return true;
+        }
+        // No validated signup (yet) for this payment. If the offer is
+        // still inside its window + IPN grace, this is most likely IPN
+        // reordering: store pending and credit on the signup. Past
+        // grace there is nothing to honour -- fall through.
+        if (timedOfferService.nowMs() <= offer.getExpiresAtMs() + TimedOfferService.IPN_GRACE_MS) {
+            timedOfferService.storePending(user.getId(), ipnPayment.getTxnId(), gross,
+                    ipnPayment.getSubscrId(), productPrice.getId());
+            return true;
+        }
+        logger.error("Timed offer discounted payment past expiry+grace with no validated signup. "
+                        + "user={} subscr_id={} txn_id={} gross={}",
+                user.getId(), ipnPayment.getSubscrId(), ipnPayment.getTxnId(), gross);
+        return false;
+    }
+
+    /** Claim redemption, then credit. Duplicate txn is checked first. */
+    private void redeemAndCredit(User user, ProductPrice productPrice, Double gross,
+                                 String currency, String txnId, String subscrId) {
+        Subscription existing = userService.getSubscription(user.getId());
+        if (existing != null) {
+            checkForDuplicateTransaction(existing, txnId);
+        }
+        if (!timedOfferService.markRedeemed(user.getId(), txnId)) {
+            throw new IllegalArgumentException(
+                    "Timed offer redemption race lost, txn_id=" + txnId);
+        }
+        try {
+            creditSubscription(user, productPrice, gross, currency, txnId, subscrId,
+                    TimedOfferService.CAMPAIGN);
+        } catch (RuntimeException e) {
+            // Redemption is claimed but credit failed: redeemed_txn_id
+            // is the reconciliation handle. Loud, then propagate.
+            logger.error("TIMED OFFER REDEEMED BUT CREDIT FAILED: user={} txn_id={} subscr_id={} "
+                    + "error={} -- manual reconciliation needed",
+                    user.getId(), txnId, subscrId, e.getMessage(), e);
+            throw e;
+        }
+    }
+
+    /** Shared credit path: subscription row, transaction, paid flag, GA. */
+    private void creditSubscription(User user, ProductPrice productPrice, Double gross,
+                                    String currency, String txnId, String subscrId,
+                                    String gaTriggerOverride) {
         logger.info("executing: getSubscription");
-        Subscription subscription = getSubscription(user, productPrice, ipnPayment.getSubscrId());
+        Subscription subscription = getSubscription(user, productPrice, subscrId);
 
         boolean recurring = !subscription.getTransactions().isEmpty();
         logger.info("executing: checkForDuplicateTransaction");
-        checkForDuplicateTransaction(subscription, ipnPayment.getTxnId());
+        checkForDuplicateTransaction(subscription, txnId);
 
-        logger.info("executing: getNewTransaction");
-        Transaction transaction = getNewTransaction(user, subscription, ipnPayment,productPrice);
+        logger.info("executing: build transaction");
+        Transaction transaction = new Transaction();
+        transaction.setDate(subscription.getStartDate());
+        transaction.setUser(user);
+        // Actual amount paid (discounted first period stores e.g. 17);
+        // grandfather floor exclusion handles the rest -- never fake
+        // the regular amount here, accounting must stay truthful.
+        transaction.setAmountPaid(gross.intValue());
+        transaction.setCurrency(currency);
+        transaction.setProductPrice(productPrice);
+        transaction.setProcessorTransactionId(txnId);
+        transaction.setSubscription(subscription);
 
         logger.info("executing: saveSubscriptionWithNewTransaction");
         saveSubscriptionWithNewTransaction(subscription, transaction);
@@ -209,13 +411,14 @@ public class PayPalService {
 
         // Server-side GA purchase (async, deduped by txn_id, never
         // blocks/fails IPN). Client-side purchase removed to avoid
-        // double-counting with a different transaction_id.
+        // double-counting with a different transaction_id. Value is
+        // the actual gross, discounted or not.
         if (gaTracker != null) {
-            gaTracker.purchaseSubscription(user.getId(), ipnPayment.getPaymentGross(),
-                    ipnPayment.getCurrency(), ipnPayment.getTxnId(),
+            gaTracker.purchaseSubscription(user.getId(), gross,
+                    currency, txnId,
                     String.valueOf(productPrice.getId()),
                     productPrice.getDurationText() + " Membership",
-                    productPrice.getDurationMonths(), recurring);
+                    productPrice.getDurationMonths(), recurring, gaTriggerOverride);
         }
     }
 
@@ -238,12 +441,15 @@ public class PayPalService {
         }
     }
 
-    private void validateAmountAndCurrency(IPNPayment ipnPayment, ProductPrice productPrice, User user) {
+    private void validateCurrency(IPNPayment ipnPayment, ProductPrice productPrice) {
         String expectedCurrency = StringUtils.isEmpty(productPrice.getCurrency()) ? "USD" : productPrice.getCurrency();
         if (ipnPayment.getCurrency() == null || !expectedCurrency.equalsIgnoreCase(ipnPayment.getCurrency())) {
             logger.error("IPN currency mismatch: expected={} actual={} txn_id={}", expectedCurrency, ipnPayment.getCurrency(), ipnPayment.getTxnId());
             throw new IllegalArgumentException("IPN currency mismatch, txn_id=" + ipnPayment.getTxnId());
         }
+    }
+
+    private void validateAmount(IPNPayment ipnPayment, ProductPrice productPrice, User user) {
         // Amount must cover the product price. ">=" (not "==") so renewals of
         // subscriptions sold at an older, higher price still credit, while a
         // crafted tiny payment for an expensive tier is rejected.
@@ -278,13 +484,34 @@ public class PayPalService {
                 || existing.getTransactions().isEmpty()) {
             return false;
         }
+        // Timed offer: the discounted first transaction (e.g. 17.99
+        // stored as int 17) must not lower the grandfather floor, or
+        // every later renewal could come in at the discount. Exclude
+        // the redeemed offer's transaction from the floor, and floor
+        // at the offer's exact regular amount (minus a cent): a
+        // renewal at the regular amount still grandfathers after an
+        // in-place reprice, anything below it does not. The $1 int
+        // truncation slack below must not re-open the discount, so
+        // the regular-amount floor is applied as a max(), not slack.
+        TimedOfferService.Offer offer = timedOfferService == null ? null
+                : timedOfferService.findBySubscrIdQuietly(ipnPayment.getSubscrId());
+        String redeemedTxnId = offer != null && offer.isRedeemed()
+                ? offer.getRedeemedTxnId() : null;
         int historicalFloor = Integer.MAX_VALUE;
         for (Transaction prior : existing.getTransactions()) {
+            if (redeemedTxnId != null && redeemedTxnId.equals(prior.getProcessorTransactionId())) {
+                continue;
+            }
             historicalFloor = Math.min(historicalFloor, prior.getAmountPaid());
         }
         // amount_paid is an int column (19.99 was stored as 19), so
         // allow $1 of truncation slack under the historical floor.
-        return gross >= historicalFloor - 1.00;
+        double floor = historicalFloor == Integer.MAX_VALUE
+                ? Double.NEGATIVE_INFINITY : historicalFloor - 1.00;
+        if (offer != null && offer.isRedeemed() && offer.getRegularAmount() != null) {
+            floor = Math.max(floor, offer.getRegularAmount() - 0.01);
+        }
+        return floor != Double.NEGATIVE_INFINITY && gross >= floor;
     }
 
     /** Resolve the user from custom=userId, falling back to the subscription id. */
@@ -363,17 +590,6 @@ public class PayPalService {
         return subscription;
     }
 
-    private Transaction getNewTransaction(User user, Subscription subscription, IPNPayment ipnPayment, ProductPrice productPrice) {
-        Transaction transaction = new Transaction();
-        transaction.setDate(subscription.getStartDate());
-        transaction.setUser(user);
-        transaction.setAmountPaid(ipnPayment.getPaymentGross().intValue());
-        transaction.setCurrency(ipnPayment.getCurrency());
-        transaction.setProductPrice(productPrice);
-        transaction.setProcessorTransactionId(ipnPayment.getTxnId());
-        transaction.setSubscription(subscription);
-        return transaction;
-    }
 
     private void checkForDuplicateTransaction(Subscription subscription, String paypalTransactionId) {
         if(subscription.getTransactions().stream().filter(t -> paypalTransactionId.equals(t.getProcessorTransactionId())).count() >= 1) {
