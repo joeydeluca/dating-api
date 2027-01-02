@@ -213,3 +213,29 @@ CREATE TABLE IF NOT EXISTS `transactions` (
   `currency` varchar(3) NOT NULL,
   PRIMARY KEY  (`id`)
 );
+-- Timed offer: prod gets this from TimedOfferMigrationRunner /
+-- docs/timed-offer-migration.sql (ddl-auto=none); this only keeps the
+-- H2/dev schema created from import.sql in sync. Epoch-ms columns.
+DROP TABLE IF EXISTS `timed_offers`;
+CREATE TABLE IF NOT EXISTS `timed_offers` (
+  `id` bigint(20) NOT NULL auto_increment,
+  `user_id` bigint(20) NOT NULL,
+  `campaign` varchar(64) NOT NULL default 'timed_offer_10pct_v1',
+  `started_at_ms` bigint(20) NOT NULL,
+  `expires_at_ms` bigint(20) NOT NULL,
+  `redeemed_at_ms` bigint(20) default NULL,
+  `redeemed_txn_id` varchar(64) default NULL,
+  `subscr_id` varchar(64) default NULL,
+  `product_price_id` bigint(20) default NULL,
+  `discount_amount` decimal(10,2) default NULL,
+  `regular_amount` decimal(10,2) default NULL,
+  `signup_validated_at_ms` bigint(20) default NULL,
+  `pending_txn_id` varchar(64) default NULL,
+  `pending_amount` decimal(10,2) default NULL,
+  `pending_at_ms` bigint(20) default NULL,
+  `pending_subscr_id` varchar(64) default NULL,
+  `pending_product_price_id` bigint(20) default NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_timed_offer_user` (`user_id`),
+  KEY `idx_timed_offer_subscr` (`subscr_id`)
+);
